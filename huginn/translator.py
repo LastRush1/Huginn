@@ -6,9 +6,13 @@ from typing import Any
 
 import httpx
 
+from .config import is_llm_configured
 from .db import get_repo_by_id, save_translation
 
 CYRILLIC_RE = re.compile(r"[а-яА-ЯёЁ]")
+CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+JP_RE = re.compile(r"[\u3040-\u30ff]")
+KR_RE = re.compile(r"[\uac00-\ud7af]")
 
 SUPPORTED_LANGUAGES: dict[str, str] = {
     "auto": "Авто (→ RU / RU → EN)",
@@ -28,6 +32,26 @@ SUPPORTED_LANGUAGES: dict[str, str] = {
 }
 
 
+def detect_lang_heuristic(text: str) -> str:
+    """Fast local language detector for routing and fallback APIs."""
+    if not text:
+        return "en"
+    if JP_RE.search(text):
+        return "ja"
+    if KR_RE.search(text):
+        return "ko"
+    letters = [ch for ch in text if ch.isalpha()]
+    if not letters:
+        return "en"
+    cyr = len(CYRILLIC_RE.findall(text))
+    if cyr / len(letters) >= 0.4:
+        return "ru"
+    cjk = len(CJK_RE.findall(text))
+    if cjk / len(letters) >= 0.35:
+        return "zh-CN"
+    return "en"
+
+
 def resolve_target_lang(text: str, requested_lang: str) -> str:
     """
     If requested_lang == 'auto':
@@ -38,58 +62,171 @@ def resolve_target_lang(text: str, requested_lang: str) -> str:
     req = (requested_lang or "auto").strip()
     if req != "auto":
         return req
-
-    letters = [ch for ch in text if ch.isalpha()]
-    if not letters:
-        return "ru"
-    cyrillic_count = len(CYRILLIC_RE.findall(text))
-    if cyrillic_count / len(letters) >= 0.4:
+    if detect_lang_heuristic(text) == "ru":
         return "en"
     return "ru"
 
 
+def _flatten_line(text: str) -> str:
+    return re.sub(r"\s+", " ", (text or "").strip())
+
+
+async def _google_translate_raw(
+    client: httpx.AsyncClient, text: str, target_lang: str
+) -> tuple[str, str]:
+    resp = await client.post(
+        "https://translate.googleapis.com/translate_a/single",
+        params={
+            "client": "gtx",
+            "sl": "auto",
+            "tl": target_lang,
+            "dt": "t",
+        },
+        data={"q": text},
+        headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Huginn/0.1"},
+    )
+    if resp.status_code != 200:
+        raise RuntimeError(f"Google Translate HTTP {resp.status_code}")
+
+    data = resp.json()
+    segments = data[0] if isinstance(data, list) and data else []
+    translated = "".join(
+        seg[0] for seg in segments if isinstance(seg, list) and seg and seg[0]
+    ).strip()
+    detected_src = (
+        str(data[2]).strip()
+        if isinstance(data, list) and len(data) > 2 and data[2]
+        else detect_lang_heuristic(text)
+    )
+    if not translated:
+        raise RuntimeError("Google Translate вернул пустой ответ")
+    return translated, detected_src
+
+
+async def _mymemory_translate_one(
+    client: httpx.AsyncClient, text: str, target_lang: str
+) -> tuple[str, str]:
+    src = detect_lang_heuristic(text)
+    if src == target_lang:
+        return text, src
+    resp = await client.get(
+        "https://api.mymemory.translated.net/get",
+        params={"q": text[:490], "langpair": f"{src}|{target_lang}"},
+        headers={"User-Agent": "Huginn-Translator/0.1"},
+    )
+    if resp.status_code != 200:
+        raise RuntimeError(f"MyMemory HTTP {resp.status_code}")
+    data = resp.json()
+    status = int(data.get("responseStatus") or 200)
+    if status != 200:
+        raise RuntimeError(f"MyMemory status {status}")
+    translated = ((data.get("responseData") or {}).get("translatedText") or "").strip()
+    if not translated or "MYMEMORY WARNING" in translated.upper():
+        raise RuntimeError("Лимит MyMemory исчерпан")
+    return translated, src
+
+
+async def _llm_translate_one(text: str, target_lang: str) -> tuple[str, str]:
+    """Optional fallback to the user's configured local/cloud LLM (Ollama, Gemini, etc.)."""
+    from .config import (
+        get_gemini_api_key,
+        get_gemini_model,
+        get_llm_api_key,
+        get_llm_base_url,
+        get_llm_model,
+        get_llm_provider,
+        get_ollama_model,
+        get_ollama_url,
+    )
+
+    lang_name = SUPPORTED_LANGUAGES.get(target_lang, target_lang)
+    prompt = (
+        f"Переведи это короткое описание GitHub-репозитория на язык «{lang_name}». "
+        f"Верни только перевод, без кавычек и пояснений:\n\n{text}"
+    )
+    provider = get_llm_provider()
+
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        if provider == "ollama":
+            resp = await client.post(
+                f"{get_ollama_url()}/api/chat",
+                json={
+                    "model": get_ollama_model(),
+                    "stream": False,
+                    "messages": [{"role": "user", "content": prompt}],
+                },
+            )
+            resp.raise_for_status()
+            out = ((resp.json().get("message") or {}).get("content") or "").strip()
+            return out, detect_lang_heuristic(text)
+        if provider == "gemini":
+            url = (
+                f"https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{get_gemini_model()}:generateContent?key={get_gemini_api_key()}"
+            )
+            resp = await client.post(
+                url,
+                json={"contents": [{"role": "user", "parts": [{"text": prompt}]}]},
+            )
+            resp.raise_for_status()
+            parts = ((resp.json().get("candidates") or [{}])[0].get("content") or {}).get("parts") or []
+            out = "".join(p.get("text", "") for p in parts).strip()
+            return out, detect_lang_heuristic(text)
+
+        headers = {"Content-Type": "application/json"}
+        if get_llm_api_key():
+            headers["Authorization"] = f"Bearer {get_llm_api_key()}"
+        resp = await client.post(
+            f"{get_llm_base_url()}/chat/completions",
+            headers=headers,
+            json={
+                "model": get_llm_model(),
+                "messages": [{"role": "user", "content": prompt}],
+            },
+        )
+        resp.raise_for_status()
+        out = (
+            ((resp.json().get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+        ).strip()
+        return out, detect_lang_heuristic(text)
+
+
 async def translate_text(text: str, target_lang: str = "auto") -> tuple[str, str, str]:
     """
-    Translate arbitrary text from any detected language to target_lang using
-    Google Translate public endpoint (zero API key, zero LLM tokens).
-    Returns (translated_text, detected_source_lang, effective_target_lang).
+    Translate a single text with automatic fallback chain:
+      1) Google Translate (POST)
+      2) MyMemory free API
+      3) User's configured LLM (if configured)
     """
-    clean = (text or "").strip()
+    clean = _flatten_line(text)
     if not clean:
         return "", "und", resolve_target_lang("", target_lang)
 
     effective_target = resolve_target_lang(clean, target_lang)
+    last_err: Exception | None = None
 
     async with httpx.AsyncClient(timeout=15.0) as client:
-        resp = await client.get(
-            "https://translate.googleapis.com/translate_a/single",
-            params={
-                "client": "gtx",
-                "sl": "auto",
-                "tl": effective_target,
-                "dt": "t",
-                "q": clean[:4000],
-            },
-            headers={"User-Agent": "Huginn-Translator/0.1"},
-        )
-        if resp.status_code != 200:
-            raise RuntimeError(f"Ошибка сервиса перевода: HTTP {resp.status_code}")
+        try:
+            tr, src = await _google_translate_raw(client, clean[:3500], effective_target)
+            return tr, src, effective_target
+        except Exception as exc:
+            last_err = exc
 
-        data = resp.json()
-        segments = data[0] if isinstance(data, list) and data else []
-        translated = "".join(
-            seg[0] for seg in segments if isinstance(seg, list) and seg and seg[0]
-        ).strip()
-        detected_src = (
-            str(data[2]).strip()
-            if isinstance(data, list) and len(data) > 2 and data[2]
-            else "auto"
-        )
+        try:
+            tr, src = await _mymemory_translate_one(client, clean, effective_target)
+            return tr, src, effective_target
+        except Exception as exc:
+            last_err = exc
 
-    if not translated:
-        raise RuntimeError("Сервис перевода вернул пустой результат")
+    if is_llm_configured():
+        try:
+            tr, src = await _llm_translate_one(clean, effective_target)
+            if tr:
+                return tr, src, effective_target
+        except Exception as exc:
+            last_err = exc
 
-    return translated, detected_src, effective_target
+    raise RuntimeError(f"Не удалось перевести ({last_err})")
 
 
 async def translate_repo_description(
@@ -101,7 +238,7 @@ async def translate_repo_description(
     if not repo:
         raise ValueError(f"Репозиторий #{repo_id} не найден")
 
-    desc = (repo.get("description") or "").strip()
+    desc = _flatten_line(repo.get("description") or "")
     if not desc:
         return {
             "repo_id": repo_id,
@@ -133,24 +270,114 @@ async def translate_repo_description(
     }
 
 
+def _chunk_items(items: list[tuple[int, str]], max_chars: int = 2400, max_items: int = 12) -> list[list[tuple[int, str]]]:
+    chunks: list[list[tuple[int, str]]] = []
+    cur: list[tuple[int, str]] = []
+    cur_len = 0
+    for rid, text in items:
+        if cur and (len(cur) >= max_items or cur_len + len(text) + 2 > max_chars):
+            chunks.append(cur)
+            cur = []
+            cur_len = 0
+        cur.append((rid, text))
+        cur_len += len(text) + 2
+    if cur:
+        chunks.append(cur)
+    return chunks
+
+
 async def translate_repos_batch(
     repo_ids: list[int],
     target_lang: str = "auto",
     force: bool = False,
 ) -> dict[str, Any]:
-    sem = asyncio.Semaphore(5)
+    """
+    Translate multiple repos efficiently by batching up to 12 descriptions per single HTTP request
+    grouped by target language, avoiding HTTP 429 rate limits, with per-item fallback.
+    """
     results: list[dict[str, Any]] = []
     errors: list[str] = []
+    to_translate_by_lang: dict[str, list[tuple[int, str]]] = {}
 
-    async def _one(rid: int) -> None:
-        async with sem:
-            try:
-                res = await translate_repo_description(rid, target_lang=target_lang, force=force)
-                results.append(res)
-            except Exception as exc:
-                errors.append(f"#{rid}: {exc}")
+    for rid in repo_ids[:60]:
+        repo = get_repo_by_id(rid)
+        if not repo:
+            continue
+        desc = _flatten_line(repo.get("description") or "")
+        if not desc:
+            continue
 
-    await asyncio.gather(*[_one(rid) for rid in repo_ids[:60]])
+        eff_target = resolve_target_lang(desc, target_lang)
+        existing = (repo.get("translations") or {}).get(eff_target)
+        if existing and not force:
+            results.append(
+                {
+                    "repo_id": rid,
+                    "target_lang": eff_target,
+                    "source_lang": existing["source_lang"],
+                    "translated_text": existing["translated_text"],
+                    "cached": True,
+                }
+            )
+            continue
+
+        to_translate_by_lang.setdefault(eff_target, []).append((rid, desc))
+
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        for eff_target, items in to_translate_by_lang.items():
+            for chunk in _chunk_items(items):
+                joined = "\n".join(text for _, text in chunk)
+                batch_ok = False
+                try:
+                    translated_block, _ = await _google_translate_raw(client, joined, eff_target)
+                    lines = [ln.strip() for ln in translated_block.splitlines() if ln.strip()]
+                    if len(lines) == len(chunk):
+                        for (rid, orig_text), tr_line in zip(chunk, lines):
+                            src_lang = detect_lang_heuristic(orig_text)
+                            save_translation(rid, eff_target, src_lang, tr_line)
+                            results.append(
+                                {
+                                    "repo_id": rid,
+                                    "target_lang": eff_target,
+                                    "source_lang": src_lang,
+                                    "translated_text": tr_line,
+                                    "cached": False,
+                                }
+                            )
+                        batch_ok = True
+                except Exception:
+                    batch_ok = False
+
+                # If batch failed (e.g. 429 or line-count mismatch), fall back gracefully per item
+                if not batch_ok:
+                    for rid, orig_text in chunk:
+                        try:
+                            tr, src = await _mymemory_translate_one(client, orig_text, eff_target)
+                        except Exception as mm_exc:
+                            if is_llm_configured():
+                                try:
+                                    tr, src = await _llm_translate_one(orig_text, eff_target)
+                                except Exception as llm_exc:
+                                    errors.append(f"#{rid}: {llm_exc}")
+                                    continue
+                            else:
+                                errors.append(f"#{rid}: {mm_exc}")
+                                continue
+
+                        save_translation(rid, eff_target, src, tr)
+                        results.append(
+                            {
+                                "repo_id": rid,
+                                "target_lang": eff_target,
+                                "source_lang": src,
+                                "translated_text": tr,
+                                "cached": False,
+                            }
+                        )
+                        await asyncio.sleep(0.15)
+
+                await asyncio.sleep(0.35)
+
     return {
         "translated": len([r for r in results if r.get("translated_text")]),
         "results": results,
