@@ -113,6 +113,28 @@ docker compose up -d --build
 
 ---
 
+## API и CLI для ИИ-агентов и ботов
+
+Huginn можно опрашивать напрямую без открытия сайта — из ИИ-агентов, Telegram-ботов, n8n или скриптов:
+
+- **`GET /llms.txt`** — готовая инструкция для ИИ-агента со списком актуальных рубрик и параметрами.
+- **`GET /api/v1/digest`** — единый эндпоинт дайджеста (`format=json` или готовый `format=markdown`):
+  ```bash
+  # Готовый Markdown-дайджест топ-5 взлетающих проектов по голосу
+  curl "http://127.0.0.1:8000/api/v1/digest?topic=voice-ai&lens=rising&limit=5&format=markdown"
+
+  # Свежий скан + перевод + JSON
+  curl "http://127.0.0.1:8000/api/v1/digest?topic=science&scan=true&translate=true&limit=10&format=json"
+  ```
+- **`GET /docs` и `GET /openapi.json`** — интерактивная OpenAPI-документация.
+- **Локальный CLI (работает даже без запущенного сервера):**
+  ```powershell
+  .venv\Scripts\python.exe -m huginn.cli topics
+  .venv\Scripts\python.exe -m huginn.cli digest --topic voice-ai --limit 5 --format markdown
+  ```
+
+---
+
 ## Тесты
 
 ```powershell

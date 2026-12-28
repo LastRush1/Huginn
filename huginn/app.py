@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -27,12 +27,14 @@ from .config import (
 from .db import (
     delete_topic,
     get_stats,
+    get_topic,
     init_db,
     list_repos,
     list_topics,
     set_repo_flags,
     upsert_topic,
 )
+from .digest_api import render_digest_markdown, serialize_digest_item
 from .github_radar import (
     check_github_rate_limit,
     purge_noise_repos,
@@ -360,3 +362,99 @@ async def api_translate_batch(payload: TranslateBatchPayload) -> dict[str, Any]:
         target_lang=payload.target_lang,
         force=payload.force,
     )
+
+
+@app.get(
+    "/api/v1/digest",
+    summary="AI-friendly GitHub trend digest (JSON or Markdown)",
+    description=(
+        "Returns top rising/hot GitHub repositories by topic with star-velocity metrics, "
+        "optional fresh GitHub scan, translation, and AI summaries. Supports format=json or format=markdown."
+    ),
+)
+async def api_v1_digest(
+    topic: str | None = Query(default=None, description="Topic slug (see /api/topics or /llms.txt)"),
+    lens: str = Query(default="all", description="all | rising | hot"),
+    sort: str = Query(default="momentum", description="momentum | velocity | delta | newest | stars"),
+    limit: int = Query(default=10, ge=1, le=50),
+    lang: str = Query(default="ru", description="Target translation language (ru, en, auto, etc.)"),
+    scan: bool = Query(default=False, description="Run a fresh GitHub scan before returning digest"),
+    translate: bool = Query(default=False, description="Translate untranslated descriptions"),
+    summarize: bool = Query(default=False, description="Generate AI summaries for unsummarized items"),
+    format: str = Query(default="json", description="json | markdown"),
+):
+    if topic and not get_topic(topic):
+        raise HTTPException(status_code=404, detail=f"Рубрика '{topic}' не найдена")
+
+    if scan:
+        if topic:
+            await scan_topic(topic)
+        else:
+            await scan_all_topics()
+
+    repos = list_repos(topic_slug=topic or None, lens=lens, sort=sort, limit=limit)
+
+    if translate and repos:
+        await translate_repos_batch([r["id"] for r in repos], target_lang=lang)
+        repos = list_repos(topic_slug=topic or None, lens=lens, sort=sort, limit=limit)
+
+    if summarize and repos and is_llm_configured():
+        for repo in repos:
+            if not repo.get("summary"):
+                try:
+                    await summarize_repo(repo["id"], force=False)
+                except Exception:
+                    break
+        repos = list_repos(topic_slug=topic or None, lens=lens, sort=sort, limit=limit)
+
+    items = [serialize_digest_item(r, lang=lang) for r in repos]
+    topic_obj = get_topic(topic) if topic else None
+    title = f"Huginn — {topic_obj['name']}" if topic_obj else "Huginn — Дайджест трендов GitHub"
+
+    if format.lower() == "markdown":
+        md = render_digest_markdown(items, title=title)
+        return PlainTextResponse(md, media_type="text/markdown; charset=utf-8")
+
+    return {
+        "title": title,
+        "topic": topic,
+        "lens": lens,
+        "count": len(items),
+        "items": items,
+    }
+
+
+@app.get("/llms.txt", response_class=PlainTextResponse, include_in_schema=False)
+async def llms_txt() -> PlainTextResponse:
+    topics = list_topics()
+    topic_lines = "\n".join(
+        f"- `{t['slug']}` — {t['name']} ({t['repo_count']} repos): {t['description']}"
+        for t in topics
+    )
+    content = f"""# Huginn — GitHub Trend Radar API for AI Agents
+
+> Huginn tracks fast-rising GitHub repositories by topic using star-velocity scoring, anti-noise filtering, translation, and structured AI digests.
+
+## Primary Endpoint for AI Agents
+- `GET /api/v1/digest` — returns a ready-to-use digest in JSON (`format=json`) or Markdown (`format=markdown`).
+  - Query params:
+    - `topic` (optional): topic slug from the list below
+    - `lens`: `all` | `rising` | `hot`
+    - `sort`: `momentum` | `velocity` | `delta` | `newest` | `stars`
+    - `limit`: `1..50` (default `10`)
+    - `lang`: target translation language (`ru`, `en`, `auto`, etc.)
+    - `scan`: `true` to trigger a fresh GitHub scan first
+    - `translate`: `true` to translate descriptions
+    - `summarize`: `true` to generate 4-block AI summaries via configured LLM
+    - `format`: `json` | `markdown`
+
+## Examples
+- `GET /api/v1/digest?topic=voice-ai&lens=rising&limit=5&format=markdown`
+- `GET /api/v1/digest?topic=science&scan=true&translate=true&limit=10&format=json`
+- `GET /api/topics` — list all topics with metadata
+- `GET /openapi.json` — full OpenAPI 3.1 schema
+
+## Available Topics
+{topic_lines}
+"""
+    return PlainTextResponse(content, media_type="text/plain; charset=utf-8")

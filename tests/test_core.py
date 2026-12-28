@@ -34,6 +34,19 @@ class TestHuginnCore(unittest.TestCase):
             self.assertEqual(created["slug"], "testovaya-rubrika")
             self.assertEqual(client.delete("/api/topics/testovaya-rubrika").status_code, 200)
 
+            # AI agent endpoints
+            llms = client.get("/llms.txt")
+            self.assertEqual(llms.status_code, 200)
+            self.assertIn("/api/v1/digest", llms.text)
+
+            digest_json = client.get("/api/v1/digest?limit=5&format=json")
+            self.assertEqual(digest_json.status_code, 200)
+            self.assertIn("items", digest_json.json())
+
+            digest_md = client.get("/api/v1/digest?limit=5&format=markdown")
+            self.assertEqual(digest_md.status_code, 200)
+            self.assertIn("# Huginn", digest_md.text)
+
     def test_anti_noise_filter(self) -> None:
         now = datetime.now(timezone.utc)
         recent = (now - timedelta(days=2)).isoformat()
