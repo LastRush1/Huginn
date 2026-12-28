@@ -126,6 +126,40 @@ async def _mymemory_translate_one(
     return translated, src
 
 
+async def _google_clients5_translate(
+    client: httpx.AsyncClient, text: str, target_lang: str
+) -> tuple[str, str]:
+    resp = await client.get(
+        "https://clients5.google.com/translate_a/t",
+        params={
+            "client": "dict-chrome-ex",
+            "sl": "auto",
+            "tl": target_lang,
+            "q": text[:3000],
+        },
+        headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0"},
+    )
+    if resp.status_code != 200:
+        raise RuntimeError(f"Google clients5 HTTP {resp.status_code}")
+    data = resp.json()
+    if isinstance(data, list) and data:
+        first = data[0]
+        if isinstance(first, list) and first:
+            translated = str(first[0]).strip()
+            src = str(first[1]).strip() if len(first) > 1 else detect_lang_heuristic(text)
+            if translated:
+                return translated, src
+        elif isinstance(first, str) and first.strip():
+            return first.strip(), detect_lang_heuristic(text)
+    raise RuntimeError("Google clients5 вернул пустой ответ")
+
+
+def _has_unexpected_cjk(text: str, target_lang: str) -> bool:
+    if target_lang in ("zh-CN", "ja", "ko"):
+        return False
+    return len(CJK_RE.findall(text)) >= 2
+
+
 async def _llm_translate_one(text: str, target_lang: str) -> tuple[str, str]:
     """Optional fallback to the user's configured local/cloud LLM (Ollama, Gemini, etc.)."""
     from .config import (
@@ -140,9 +174,10 @@ async def _llm_translate_one(text: str, target_lang: str) -> tuple[str, str]:
     )
 
     lang_name = SUPPORTED_LANGUAGES.get(target_lang, target_lang)
-    prompt = (
-        f"Переведи это короткое описание GitHub-репозитория на язык «{lang_name}». "
-        f"Верни только перевод, без кавычек и пояснений:\n\n{text}"
+    system_msg = (
+        f"You are a strict translator. Translate the user's text into {lang_name} ({target_lang}). "
+        f"Output ONLY the translation in {lang_name}. "
+        "Do NOT add notes, quotes, or explanations. NEVER switch to Chinese or any other language."
     )
     provider = get_llm_provider()
 
@@ -153,42 +188,55 @@ async def _llm_translate_one(text: str, target_lang: str) -> tuple[str, str]:
                 json={
                     "model": get_ollama_model(),
                     "stream": False,
-                    "messages": [{"role": "user", "content": prompt}],
+                    "options": {"temperature": 0.1},
+                    "messages": [
+                        {"role": "system", "content": system_msg},
+                        {"role": "user", "content": text},
+                    ],
                 },
             )
             resp.raise_for_status()
             out = ((resp.json().get("message") or {}).get("content") or "").strip()
-            return out, detect_lang_heuristic(text)
-        if provider == "gemini":
+        elif provider == "gemini":
             url = (
                 f"https://generativelanguage.googleapis.com/v1beta/models/"
                 f"{get_gemini_model()}:generateContent?key={get_gemini_api_key()}"
             )
             resp = await client.post(
                 url,
-                json={"contents": [{"role": "user", "parts": [{"text": prompt}]}]},
+                json={
+                    "system_instruction": {"parts": [{"text": system_msg}]},
+                    "contents": [{"role": "user", "parts": [{"text": text}]}],
+                    "generationConfig": {"temperature": 0.1},
+                },
             )
             resp.raise_for_status()
             parts = ((resp.json().get("candidates") or [{}])[0].get("content") or {}).get("parts") or []
             out = "".join(p.get("text", "") for p in parts).strip()
-            return out, detect_lang_heuristic(text)
+        else:
+            headers = {"Content-Type": "application/json"}
+            if get_llm_api_key():
+                headers["Authorization"] = f"Bearer {get_llm_api_key()}"
+            resp = await client.post(
+                f"{get_llm_base_url()}/chat/completions",
+                headers=headers,
+                json={
+                    "model": get_llm_model(),
+                    "temperature": 0.1,
+                    "messages": [
+                        {"role": "system", "content": system_msg},
+                        {"role": "user", "content": text},
+                    ],
+                },
+            )
+            resp.raise_for_status()
+            out = (
+                ((resp.json().get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+            ).strip()
 
-        headers = {"Content-Type": "application/json"}
-        if get_llm_api_key():
-            headers["Authorization"] = f"Bearer {get_llm_api_key()}"
-        resp = await client.post(
-            f"{get_llm_base_url()}/chat/completions",
-            headers=headers,
-            json={
-                "model": get_llm_model(),
-                "messages": [{"role": "user", "content": prompt}],
-            },
-        )
-        resp.raise_for_status()
-        out = (
-            ((resp.json().get("choices") or [{}])[0].get("message") or {}).get("content") or ""
-        ).strip()
-        return out, detect_lang_heuristic(text)
+    if not out or _has_unexpected_cjk(out, target_lang):
+        raise RuntimeError("Локальная LLM выдала некорректный язык перевода")
+    return out, detect_lang_heuristic(text)
 
 
 async def translate_text(text: str, target_lang: str = "auto") -> tuple[str, str, str]:
@@ -208,13 +256,22 @@ async def translate_text(text: str, target_lang: str = "auto") -> tuple[str, str
     async with httpx.AsyncClient(timeout=15.0) as client:
         try:
             tr, src = await _google_translate_raw(client, clean[:3500], effective_target)
-            return tr, src, effective_target
+            if not _has_unexpected_cjk(tr, effective_target):
+                return tr, src, effective_target
+        except Exception as exc:
+            last_err = exc
+
+        try:
+            tr, src = await _google_clients5_translate(client, clean, effective_target)
+            if not _has_unexpected_cjk(tr, effective_target):
+                return tr, src, effective_target
         except Exception as exc:
             last_err = exc
 
         try:
             tr, src = await _mymemory_translate_one(client, clean, effective_target)
-            return tr, src, effective_target
+            if not _has_unexpected_cjk(tr, effective_target):
+                return tr, src, effective_target
         except Exception as exc:
             last_err = exc
 
@@ -351,20 +408,33 @@ async def translate_repos_batch(
                 # If batch failed (e.g. 429 or line-count mismatch), fall back gracefully per item
                 if not batch_ok:
                     for rid, orig_text in chunk:
-                        try:
-                            tr, src = await _mymemory_translate_one(client, orig_text, eff_target)
-                        except Exception as mm_exc:
-                            if is_llm_configured():
-                                try:
-                                    tr, src = await _llm_translate_one(orig_text, eff_target)
-                                except Exception as llm_exc:
-                                    msg = str(llm_exc).strip() or type(llm_exc).__name__
-                                    errors.append(f"#{rid}: {msg}")
-                                    continue
-                            else:
-                                msg = str(mm_exc).strip() or type(mm_exc).__name__
-                                errors.append(f"#{rid}: {msg}")
-                                continue
+                        tr = ""
+                        src = detect_lang_heuristic(orig_text)
+                        last_item_err: Exception | None = None
+
+                        for fn in (_google_clients5_translate, _mymemory_translate_one):
+                            try:
+                                cand, cand_src = await fn(client, orig_text, eff_target)
+                                if cand and not _has_unexpected_cjk(cand, eff_target):
+                                    tr, src = cand, cand_src
+                                    break
+                            except Exception as exc:
+                                last_item_err = exc
+
+                        if not tr and is_llm_configured():
+                            try:
+                                tr, src = await _llm_translate_one(orig_text, eff_target)
+                            except Exception as llm_exc:
+                                last_item_err = llm_exc
+
+                        if not tr:
+                            msg = (
+                                (str(last_item_err).strip() or type(last_item_err).__name__)
+                                if last_item_err
+                                else "ошибка перевода"
+                            )
+                            errors.append(f"#{rid}: {msg}")
+                            continue
 
                         save_translation(rid, eff_target, src, tr)
                         results.append(
