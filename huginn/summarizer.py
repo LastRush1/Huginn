@@ -1,0 +1,232 @@
+from __future__ import annotations
+
+import json
+import re
+from typing import Any
+
+import httpx
+
+from .config import (
+    get_gemini_api_key,
+    get_gemini_model,
+    get_llm_api_key,
+    get_llm_base_url,
+    get_llm_model,
+    get_llm_provider,
+    get_ollama_model,
+    get_ollama_url,
+    is_llm_configured,
+)
+from .db import get_repo_by_id, save_summary
+from .github_radar import fetch_readme
+
+SYSTEM_PROMPT = (
+    "Ты — технический редактор дайджеста Huginn. Твоя задача — разобрать open-source "
+    "репозиторий с GitHub и сделать краткую, честную и практичную новостную выжимку на русском языке. "
+    "Без воды и маркетинговых клише. Отвечай строго валидным JSON без лишнего текста."
+)
+
+USER_PROMPT_TEMPLATE = """Проанализируй GitHub-репозиторий и верни JSON со следующими полями:
+- "headline": короткий новостной заголовок на русском (до 80 символов)
+- "what_is_it": что это за проект (1-2 понятных предложения)
+- "where_useful": где и кому это полезно, конкретные сценарии применения (2-3 предложения)
+- "whats_interesting": что интересного под капотом, главная фишка или отличие от аналогов (2-3 предложения)
+- "how_to_use": как установить и начать использовать, кратко и по делу (2-4 предложения)
+- "install_cmd": одна главная команда установки или запуска (например "pip install ..." или "git clone ..."), без комментариев
+- "requirements": коротко о требованиях (например "Python 3.10+, GPU 8GB+" или "Node.js 20, только CPU")
+- "tags": массив из 2-4 коротких тегов на русском или английском
+
+Метаданные репозитория:
+- Название: {full_name}
+- Описание: {description}
+- Язык: {language}
+- Лицензия: {license_name}
+- Звёзд: {stars} (скорость: ~{stars_per_day}/день)
+- Топики GitHub: {topics}
+
+Фрагмент README.md:
+{readme}
+"""
+
+
+def _extract_json(raw: str) -> dict[str, Any]:
+    text = raw.strip()
+    # Strip markdown ```json ... ``` fences if present
+    fence_match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, flags=re.DOTALL)
+    if fence_match:
+        text = fence_match.group(1)
+    else:
+        start = text.find("{")
+        end = text.rfind("}")
+        if start != -1 and end != -1 and end > start:
+            text = text[start : end + 1]
+
+    data = json.loads(text)
+    if not isinstance(data, dict):
+        raise ValueError("LLM вернула не JSON-объект")
+
+    tags = data.get("tags")
+    if isinstance(tags, str):
+        tags = [t.strip() for t in tags.split(",") if t.strip()]
+    elif not isinstance(tags, list):
+        tags = []
+
+    return {
+        "headline": str(data.get("headline") or "").strip(),
+        "what_is_it": str(data.get("what_is_it") or "").strip(),
+        "where_useful": str(data.get("where_useful") or "").strip(),
+        "whats_interesting": str(data.get("whats_interesting") or "").strip(),
+        "how_to_use": str(data.get("how_to_use") or "").strip(),
+        "install_cmd": str(data.get("install_cmd") or "").strip(),
+        "requirements": str(data.get("requirements") or "").strip(),
+        "tags": [str(t).strip() for t in tags[:5] if str(t).strip()],
+    }
+
+
+async def _call_gemini(prompt: str) -> tuple[str, str]:
+    api_key = get_gemini_api_key()
+    model = get_gemini_model()
+    if not api_key:
+        raise RuntimeError("Не задан GEMINI_API_KEY. Добавьте ключ в Настройках.")
+
+    url = (
+        f"https://generativelanguage.googleapis.com/v1beta/models/"
+        f"{model}:generateContent?key={api_key}"
+    )
+    payload = {
+        "system_instruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "generationConfig": {
+            "temperature": 0.3,
+            "responseMimeType": "application/json",
+        },
+    }
+
+    async with httpx.AsyncClient(timeout=45.0) as client:
+        resp = await client.post(url, json=payload)
+        if resp.status_code != 200:
+            raise RuntimeError(f"Gemini API HTTP {resp.status_code}: {resp.text[:240]}")
+        data = resp.json()
+
+    candidates = data.get("candidates") or []
+    if not candidates:
+        raise RuntimeError("Gemini вернула пустой ответ")
+    parts = (candidates[0].get("content") or {}).get("parts") or []
+    text = "".join(p.get("text", "") for p in parts)
+    return text, f"gemini/{model}"
+
+
+async def _call_openai_compatible(prompt: str) -> tuple[str, str]:
+    base_url = get_llm_base_url()
+    api_key = get_llm_api_key()
+    model = get_llm_model()
+
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    if "openrouter.ai" in base_url:
+        headers["HTTP-Referer"] = "https://github.com/LastRush1/Huginn"
+        headers["X-Title"] = "Huginn"
+
+    payload: dict[str, Any] = {
+        "model": model,
+        "temperature": 0.3,
+        "messages": [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": prompt},
+        ],
+    }
+
+    async with httpx.AsyncClient(timeout=60.0) as client:
+        resp = await client.post(f"{base_url}/chat/completions", headers=headers, json=payload)
+        if resp.status_code != 200:
+            raise RuntimeError(f"LLM API HTTP {resp.status_code}: {resp.text[:240]}")
+        data = resp.json()
+
+    choices = data.get("choices") or []
+    if not choices:
+        raise RuntimeError("LLM вернула пустой ответ")
+    text = (choices[0].get("message") or {}).get("content") or ""
+    return text, f"openai/{model}"
+
+
+async def _call_ollama(prompt: str) -> tuple[str, str]:
+    base_url = get_ollama_url()
+    model = get_ollama_model()
+    payload = {
+        "model": model,
+        "stream": False,
+        "format": "json",
+        "options": {"temperature": 0.3},
+        "messages": [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": prompt},
+        ],
+    }
+    async with httpx.AsyncClient(timeout=120.0) as client:
+        resp = await client.post(f"{base_url}/api/chat", json=payload)
+        if resp.status_code != 200:
+            raise RuntimeError(f"Ollama HTTP {resp.status_code}: {resp.text[:240]}")
+        data = resp.json()
+
+    text = (data.get("message") or {}).get("content") or ""
+    return text, f"ollama/{model}"
+
+
+async def summarize_repo(repo_id: int, force: bool = False) -> dict[str, Any]:
+    repo = get_repo_by_id(repo_id)
+    if not repo:
+        raise ValueError(f"Репозиторий #{repo_id} не найден")
+
+    if repo.get("summary") and not force:
+        return repo
+
+    if not is_llm_configured():
+        raise RuntimeError(
+            "LLM не настроена. Откройте «Настройки» и выберите провайдера "
+            "(Gemini, OpenRouter/Groq или локальную Ollama)."
+        )
+
+    readme = await fetch_readme(repo["full_name"])
+    prompt = USER_PROMPT_TEMPLATE.format(
+        full_name=repo["full_name"],
+        description=repo.get("description") or "Нет описания",
+        language=repo.get("language") or "Не указан",
+        license_name=repo.get("license_name") or "Не указана",
+        stars=repo.get("stars", 0),
+        stars_per_day=repo.get("stars_per_day", 0),
+        topics=", ".join(repo.get("topics") or []) or "нет",
+        readme=readme or "(README недоступен — опирайся на метаданные)",
+    )
+
+    provider = get_llm_provider()
+    if provider == "gemini":
+        raw_text, model_label = await _call_gemini(prompt)
+    elif provider == "ollama":
+        raw_text, model_label = await _call_ollama(prompt)
+    else:
+        raw_text, model_label = await _call_openai_compatible(prompt)
+
+    parsed = _extract_json(raw_text)
+    if not parsed["headline"]:
+        parsed["headline"] = repo["name"]
+    if not parsed["install_cmd"]:
+        parsed["install_cmd"] = f"git clone {repo['html_url']}.git"
+
+    save_summary(repo_id, parsed, model_label)
+    updated = get_repo_by_id(repo_id)
+    assert updated is not None
+    return updated
+
+
+async def list_ollama_models() -> list[str]:
+    """Helper for UI: fetch installed local models from Ollama if running."""
+    try:
+        async with httpx.AsyncClient(timeout=3.0) as client:
+            resp = await client.get(f"{get_ollama_url()}/api/tags")
+            if resp.status_code != 200:
+                return []
+            models = resp.json().get("models") or []
+            return [m.get("name", "") for m in models if m.get("name")]
+    except Exception:
+        return []

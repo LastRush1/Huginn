@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Huginn — Радар трендов GitHub</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" width="26" height="26" fill="none">
+            <path d="M5 24C7 15 13 8 25 6C22 10 21 13 24 15C19 16 16 19 15 26C12 23 9 23 5 24Z" fill="currentColor"/>
+            <circle cx="19" cy="10.5" r="1.4" fill="#0b0e14"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">Huginn</div>
+          <div class="brand-sub">GitHub Trend Radar</div>
+        </div>
+      </div>
+
+      <nav class="nav-section">
+        <div class="nav-label">Лента</div>
+        <button class="nav-item active" data-view="all">
+          <span class="nav-icon">📡</span>
+          <span class="nav-text">Все рубрики</span>
+          <span class="nav-badge" id="count-all">0</span>
+        </button>
+        <button class="nav-item" data-view="bookmarked">
+          <span class="nav-icon">★</span>
+          <span class="nav-text">Избранное</span>
+          <span class="nav-badge" id="count-bookmarked">0</span>
+        </button>
+        <button class="nav-item" data-view="hidden">
+          <span class="nav-icon">⊘</span>
+          <span class="nav-text">Скрытые</span>
+          <span class="nav-badge" id="count-hidden">0</span>
+        </button>
+      </nav>
+
+      <nav class="nav-section nav-topics-wrap">
+        <div class="nav-header-row">
+          <div class="nav-label">Рубрики</div>
+          <button class="icon-btn" id="btn-add-topic" title="Добавить рубрику">+</button>
+        </div>
+        <div id="topics-list" class="topics-list"></div>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="status-pill" id="status-github">
+          <span class="dot"></span>
+          <span>GitHub: проверка...</span>
+        </div>
+        <div class="status-pill" id="status-llm">
+          <span class="dot"></span>
+          <span>LLM: проверка...</span>
+        </div>
+        <button class="btn btn-ghost btn-full" id="btn-open-settings">⚙ Настройки и ключи</button>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="main">
+      <header class="topbar">
+        <div class="topbar-title">
+          <h1 id="view-title">Все рубрики</h1>
+          <p id="view-subtitle">Свежие быстрорастущие репозитории GitHub с ИИ-разбором</p>
+        </div>
+        <div class="topbar-actions">
+          <button class="btn btn-secondary" id="btn-batch-ai" title="Сгенерировать ИИ-выжимку для топ-5 новых проектов в этой ленте">
+            ✦ Разобрать топ-5 с ИИ
+          </button>
+          <button class="btn btn-primary" id="btn-scan">
+            ⟳ Запустить радар
+          </button>
+        </div>
+      </header>
+
+      <section class="toolbar">
+        <div class="lens-tabs" role="tablist">
+          <button class="lens-tab active" data-lens="all">Все <span id="lens-all-cnt"></span></button>
+          <button class="lens-tab" data-lens="rising">🔥 Взлетающие <span id="lens-rising-cnt"></span></button>
+          <button class="lens-tab" data-lens="hot">⚡ Горячие <span id="lens-hot-cnt"></span></button>
+        </div>
+
+        <div class="toolbar-right">
+          <div class="search-box">
+            <input type="search" id="search-input" placeholder="Поиск по названию, сути, тегам..." />
+          </div>
+          <select id="sort-select" class="select-input" aria-label="Сортировка">
+            <option value="momentum">По импульсу</option>
+            <option value="velocity">Звёзд в день</option>
+            <option value="delta">Прирост за 7 дн.</option>
+            <option value="newest">Сначала новейшие</option>
+            <option value="stars">Всего звёзд</option>
+          </select>
+        </div>
+      </section>
+
+      <div id="banner" class="banner hidden"></div>
+
+      <section id="feed" class="feed"></section>
+    </main>
+  </div>
+
+  <!-- Settings Modal -->
+  <div id="modal-settings" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal">
+      <div class="modal-header">
+        <h2>Настройки Huginn</h2>
+        <button class="icon-btn modal-close" data-close="modal-settings">✕</button>
+      </div>
+      <form id="settings-form" class="modal-body">
+        <div class="form-group">
+          <label for="set-github-token">GitHub Personal Access Token (опционально, рекомендуется)</label>
+          <div class="input-row">
+            <input type="password" id="set-github-token" placeholder="ghp_... (оставьте пустым, чтобы не менять)" autocomplete="off" />
+            <button type="button" class="btn btn-secondary" id="btn-check-gh">Проверить лимит</button>
+          </div>
+          <small class="hint">
+            Без токена GitHub даёт 60 запросов/час, с бесплатным токеном — 5 000/час.
+            <a href="https://github.com/settings/tokens/new?description=Huginn" target="_blank" rel="noopener">Создать токен ↗</a>
+            <span id="gh-quota-info"></span>
+          </small>
+        </div>
+
+        <hr class="divider" />
+
+        <div class="form-group">
+          <label>Провайдер ИИ для выжимок</label>
+          <div class="provider-tabs" id="provider-tabs">
+            <button type="button" class="provider-tab active" data-provider="gemini">Gemini (бесплатный тир)</button>
+            <button type="button" class="provider-tab" data-provider="openai_compatible">OpenRouter / Groq / LM Studio</button>
+            <button type="button" class="provider-tab" data-provider="ollama">Ollama (локально)</button>
+          </div>
+        </div>
+
+        <!-- Gemini Fields -->
+        <div class="provider-panel" data-panel="gemini">
+          <div class="form-group">
+            <label for="set-gemini-key">Gemini API Key</label>
+            <input type="password" id="set-gemini-key" placeholder="AIza... (оставьте пустым, чтобы не менять)" autocomplete="off" />
+            <small class="hint">
+              Бесплатный ключ можно получить в <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio ↗</a>.
+            </small>
+          </div>
+          <div class="form-group">
+            <label for="set-gemini-model">Модель Gemini</label>
+            <input type="text" id="set-gemini-model" value="gemini-2.5-flash" />
+          </div>
+        </div>
+
+        <!-- OpenAI-Compatible Fields -->
+        <div class="provider-panel hidden" data-panel="openai_compatible">
+          <div class="preset-row">
+            <span class="hint">Быстрые пресеты:</span>
+            <button type="button" class="chip-btn" data-preset="openrouter">OpenRouter (:free)</button>
+            <button type="button" class="chip-btn" data-preset="groq">Groq (бесплатно)</button>
+            <button type="button" class="chip-btn" data-preset="lmstudio">LM Studio (локально)</button>
+          </div>
+          <div class="form-group">
+            <label for="set-llm-base">Base URL</label>
+            <input type="text" id="set-llm-base" placeholder="https://openrouter.ai/api/v1" />
+          </div>
+          <div class="form-group">
+            <label for="set-llm-key">API Key (для локальных LM Studio / vLLM не нужен)</label>
+            <input type="password" id="set-llm-key" placeholder="sk-... (оставьте пустым, чтобы не менять)" autocomplete="off" />
+          </div>
+          <div class="form-group">
+            <label for="set-llm-model">Модель</label>
+            <input type="text" id="set-llm-model" placeholder="google/gemini-2.0-flash-exp:free" />
+          </div>
+        </div>
+
+        <!-- Ollama Fields -->
+        <div class="provider-panel hidden" data-panel="ollama">
+          <div class="form-group">
+            <label for="set-ollama-url">URL локальной Ollama</label>
+            <div class="input-row">
+              <input type="text" id="set-ollama-url" value="http://127.0.0.1:11434" />
+              <button type="button" class="btn btn-secondary" id="btn-detect-ollama">Найти модели</button>
+            </div>
+          </div>
+          <div class="form-group">
+            <label for="set-ollama-model">Локальная модель</label>
+            <input type="text" id="set-ollama-model" list="ollama-models-datalist" placeholder="qwen2.5:7b" />
+            <datalist id="ollama-models-datalist"></datalist>
+            <small class="hint" id="ollama-detect-hint">Убедитесь, что Ollama запущена локально (например: <code>ollama run qwen2.5:7b</code>).</small>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close="modal-settings">Отмена</button>
+          <button type="submit" class="btn btn-primary">Сохранить</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Topic Modal -->
+  <div id="modal-topic" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 id="topic-modal-title">Новая рубрика</h2>
+        <button class="icon-btn modal-close" data-close="modal-topic">✕</button>
+      </div>
+      <form id="topic-form" class="modal-body">
+        <input type="hidden" id="topic-slug" />
+        <div class="form-row">
+          <div class="form-group" style="flex: 0 0 80px;">
+            <label for="topic-icon">Иконка</label>
+            <input type="text" id="topic-icon" value="📡" maxlength="4" />
+          </div>
+          <div class="form-group" style="flex: 1;">
+            <label for="topic-name">Название рубрики</label>
+            <input type="text" id="topic-name" placeholder="Например: Генерация музыки ИИ" required />
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="topic-desc">Краткое описание</label>
+          <input type="text" id="topic-desc" placeholder="Что ищем в этом разделе" />
+        </div>
+
+        <div class="form-group">
+          <label for="topic-keywords">Ключевые слова / топики GitHub (через запятую, на английском)</label>
+          <input type="text" id="topic-keywords" placeholder="music-generation, audio-ai, text-to-music, stem-separation" required />
+          <small class="hint">Лучше 3–6 точных англоязычных терминов — по ним радар ищет проекты на GitHub.</small>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label for="topic-lang">Язык (опц.)</label>
+            <input type="text" id="topic-lang" placeholder="Python / Rust / пусто" />
+          </div>
+          <div class="form-group">
+            <label for="topic-min-stars">Мин. звёзд</label>
+            <input type="number" id="topic-min-stars" value="30" min="1" />
+          </div>
+          <div class="form-group">
+            <label for="topic-max-stars">Макс. звёзд</label>
+            <input type="number" id="topic-max-stars" value="20000" min="10" />
+          </div>
+          <div class="form-group">
+            <label for="topic-days">Возраст (дней)</label>
+            <input type="number" id="topic-days" value="120" min="7" max="1095" />
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-danger hidden" id="btn-delete-topic">Удалить</button>
+          <div style="flex:1"></div>
+          <button type="button" class="btn btn-ghost" data-close="modal-topic">Отмена</button>
+          <button type="submit" class="btn btn-primary">Сохранить рубрику</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,99 @@
+from __future__ import annotations
+
+import unittest
+from datetime import datetime, timedelta, timezone
+
+from fastapi.testclient import TestClient
+
+from huginn.app import app
+from huginn.github_radar import _compute_metrics, is_noise_repo
+from huginn.summarizer import _extract_json
+
+
+class TestHuginnCore(unittest.TestCase):
+    def test_api_endpoints_and_topic_crud(self) -> None:
+        with TestClient(app) as client:
+            self.assertEqual(client.get("/").status_code, 200)
+            self.assertEqual(client.get("/static/styles.css").status_code, 200)
+            self.assertEqual(client.get("/static/app.js").status_code, 200)
+
+            stats = client.get("/api/stats").json()
+            self.assertEqual(stats["version"], "0.1.0")
+
+            topics = client.get("/api/topics").json()
+            self.assertGreaterEqual(len(topics), 5)
+
+            settings = client.get("/api/settings").json()
+            self.assertIn(settings["llm_provider"], ("gemini", "openai_compatible", "ollama"))
+
+            created = client.post(
+                "/api/topics",
+                json={"name": "Тестовая рубрика", "keywords": ["music-ai", "audio-gen"]},
+            ).json()
+            self.assertEqual(created["slug"], "testovaya-rubrika")
+            self.assertEqual(client.delete("/api/topics/testovaya-rubrika").status_code, 200)
+
+    def test_anti_noise_filter(self) -> None:
+        now = datetime.now(timezone.utc)
+        recent = (now - timedelta(days=2)).isoformat()
+        old = (now - timedelta(days=120)).isoformat()
+
+        self.assertTrue(
+            is_noise_repo(
+                {
+                    "name": "awesome-tts",
+                    "description": "curated list",
+                    "language": "Python",
+                    "size": 500,
+                    "pushed_at": recent,
+                }
+            )
+        )
+        self.assertTrue(
+            is_noise_repo(
+                {
+                    "name": "dead-repo",
+                    "description": "old project",
+                    "language": "Python",
+                    "size": 500,
+                    "pushed_at": old,
+                }
+            )
+        )
+        self.assertFalse(
+            is_noise_repo(
+                {
+                    "name": "real-tts-engine",
+                    "description": "fast neural tts",
+                    "language": "Python",
+                    "size": 1200,
+                    "pushed_at": recent,
+                }
+            )
+        )
+
+    def test_velocity_and_lens_scoring(self) -> None:
+        now = datetime.now(timezone.utc)
+        recent = (now - timedelta(days=1)).isoformat()
+        spd, delta, pct, score, lens = _compute_metrics(
+            stars=450,
+            forks=60,
+            created_at_str=(now - timedelta(days=10)).isoformat(),
+            pushed_at_str=recent,
+            snapshots=[{"stars": 150, "captured_at": (now - timedelta(days=3)).isoformat()}],
+        )
+        self.assertEqual(delta, 300)
+        self.assertEqual(pct, 200.0)
+        self.assertEqual(lens, "rising")
+        self.assertGreater(spd, 40)
+        self.assertGreater(score, 50)
+
+    def test_extract_json_fenced(self) -> None:
+        raw = '```json\n{"headline": "Тест", "what_is_it": "Описание", "tags": ["tts", "ai"]}\n```'
+        parsed = _extract_json(raw)
+        self.assertEqual(parsed["headline"], "Тест")
+        self.assertEqual(parsed["tags"], ["tts", "ai"])
+
+
+if __name__ == "__main__":
+    unittest.main()
