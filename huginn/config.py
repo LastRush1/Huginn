@@ -101,3 +101,23 @@ def get_port() -> int:
         return int(raw)
     except ValueError:
         return 8000
+
+
+def get_scan_interval_hours() -> int:
+    raw = get_env("SCAN_INTERVAL_HOURS", "24")
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return 24
+
+
+def get_telegram_bot_token() -> str:
+    return get_env("TELEGRAM_BOT_TOKEN")
+
+
+def get_telegram_chat_id() -> str:
+    return get_env("TELEGRAM_CHAT_ID")
+
+
+def is_telegram_configured() -> bool:
+    return bool(get_telegram_bot_token() and get_telegram_chat_id())

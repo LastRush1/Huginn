@@ -281,6 +281,22 @@ def init_db() -> None:
             """
         )
 
+        # Safe schema migrations for existing SQLite databases
+        existing_cols = {
+            row["name"] for row in conn.execute("PRAGMA table_info(repos)").fetchall()
+        }
+        migrations = [
+            ("default_branch", "TEXT NOT NULL DEFAULT 'main'"),
+            ("preview_image", "TEXT NOT NULL DEFAULT ''"),
+            ("latest_release", "TEXT NOT NULL DEFAULT ''"),
+            ("hn_points", "INTEGER NOT NULL DEFAULT 0"),
+            ("hn_url", "TEXT NOT NULL DEFAULT ''"),
+            ("enriched_at", "TEXT NOT NULL DEFAULT ''"),
+        ]
+        for col_name, col_def in migrations:
+            if col_name not in existing_cols:
+                conn.execute(f"ALTER TABLE repos ADD COLUMN {col_name} {col_def}")
+
         # Seed default topics only if table is empty
         count = conn.execute("SELECT COUNT(*) FROM topics").fetchone()[0]
         if count == 0:
@@ -404,6 +420,33 @@ def mark_topic_scanned(slug: str) -> None:
             "UPDATE topics SET last_scanned_at = ? WHERE slug = ?",
             (utcnow_iso(), slug),
         )
+
+
+def save_enrichment(
+    repo_id: int,
+    *,
+    preview_image: str | None = None,
+    latest_release: str | None = None,
+    hn_points: int | None = None,
+    hn_url: str | None = None,
+) -> None:
+    updates: list[str] = ["enriched_at = ?"]
+    params: list[Any] = [utcnow_iso()]
+    if preview_image is not None:
+        updates.append("preview_image = ?")
+        params.append(preview_image)
+    if latest_release is not None:
+        updates.append("latest_release = ?")
+        params.append(latest_release)
+    if hn_points is not None:
+        updates.append("hn_points = ?")
+        params.append(int(hn_points))
+    if hn_url is not None:
+        updates.append("hn_url = ?")
+        params.append(hn_url)
+    params.append(repo_id)
+    with get_conn() as conn:
+        conn.execute(f"UPDATE repos SET {', '.join(updates)} WHERE id = ?", params)
 
 
 def save_translation(
@@ -546,6 +589,10 @@ def list_repos(
     if lens in ("rising", "hot"):
         where.append("r.lens = ?")
         params.append(lens)
+    elif lens == "weekly":
+        where.append(
+            "(r.star_delta > 0 OR datetime(r.created_at) >= datetime('now', '-7 days'))"
+        )
 
     join_sql = ""
     if topic_slug:

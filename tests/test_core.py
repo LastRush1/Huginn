@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi.testclient import TestClient
 
 from huginn.app import app
+from huginn.enrichment import extract_preview_image
 from huginn.github_radar import _compute_metrics, is_noise_repo
 from huginn.summarizer import _extract_json
 from huginn.translator import resolve_target_lang
@@ -46,6 +47,21 @@ class TestHuginnCore(unittest.TestCase):
             digest_md = client.get("/api/v1/digest?limit=5&format=markdown")
             self.assertEqual(digest_md.status_code, 200)
             self.assertIn("# Huginn", digest_md.text)
+
+            rss = client.get("/rss.xml?limit=5")
+            self.assertEqual(rss.status_code, 200)
+            self.assertIn("<rss version=\"2.0\">", rss.text)
+
+            weekly = client.get("/api/repos?lens=weekly&limit=5")
+            self.assertEqual(weekly.status_code, 200)
+
+    def test_extract_preview_image_skips_badges(self) -> None:
+        md = """
+        ![Build](https://img.shields.io/badge/build-passing-green.svg)
+        ![Demo](./assets/demo.gif)
+        """
+        url = extract_preview_image(md, "owner/repo", "main")
+        self.assertEqual(url, "https://raw.githubusercontent.com/owner/repo/main/assets/demo.gif")
 
     def test_anti_noise_filter(self) -> None:
         now = datetime.now(timezone.utc)

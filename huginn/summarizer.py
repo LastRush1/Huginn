@@ -230,3 +230,53 @@ async def list_ollama_models() -> list[str]:
             return [m.get("name", "") for m in models if m.get("name")]
     except Exception:
         return []
+
+
+async def compare_repos_with_ai(repo_ids: list[int]) -> dict[str, Any]:
+    """Generate a concise side-by-side Russian comparison verdict for 2-4 repos."""
+    repos = [r for rid in repo_ids[:4] if (r := get_repo_by_id(rid))]
+    if len(repos) < 2:
+        raise ValueError("Выберите минимум 2 репозитория для сравнения")
+    if not is_llm_configured():
+        raise RuntimeError("LLM не настроена. Выберите провайдера в Настройках.")
+
+    blocks = []
+    for r in repos:
+        s = r.get("summary") or {}
+        blocks.append(
+            f"- {r['full_name']} | ★ {r['stars']} (~{r['stars_per_day']}/д) | "
+            f"Язык: {r.get('language') or '—'} | Лицензия: {r.get('license_name') or '—'}\n"
+            f"  Описание: {s.get('what_is_it') or r.get('description') or 'нет'}\n"
+            f"  Фишка: {s.get('whats_interesting') or '—'}\n"
+            f"  Требования: {s.get('requirements') or '—'}"
+        )
+
+    prompt = (
+        "Сравни следующие GitHub-репозитории бок о бок на русском языке. Верни строго JSON с полями:\n"
+        '- "verdict": короткий общий вывод (2-3 предложения), в чём главное отличие\n'
+        '- "recommendations": массив объектов {"repo": "owner/name", "best_for": "кому лучше всего подойдёт", "pros": "главный плюс", "cons": "главный минус/ограничение"}\n\n'
+        "Репозитории:\n" + "\n\n".join(blocks)
+    )
+
+    provider = get_llm_provider()
+    if provider == "gemini":
+        raw_text, model_label = await _call_gemini(prompt)
+    elif provider == "ollama":
+        raw_text, model_label = await _call_ollama(prompt)
+    else:
+        raw_text, model_label = await _call_openai_compatible(prompt)
+
+    text = raw_text.strip()
+    fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, flags=re.DOTALL)
+    if fence:
+        text = fence.group(1)
+    else:
+        s_idx, e_idx = text.find("{"), text.rfind("}")
+        if s_idx != -1 and e_idx > s_idx:
+            text = text[s_idx : e_idx + 1]
+    data = json.loads(text)
+    return {
+        "verdict": str(data.get("verdict") or "").strip(),
+        "recommendations": data.get("recommendations") or [],
+        "model": model_label,
+    }

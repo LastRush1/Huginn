@@ -21,11 +21,16 @@ from .config import (
     get_llm_provider,
     get_ollama_model,
     get_ollama_url,
+    get_scan_interval_hours,
+    get_telegram_bot_token,
+    get_telegram_chat_id,
     is_llm_configured,
+    is_telegram_configured,
     update_env_values,
 )
 from .db import (
     delete_topic,
+    get_repo_by_id,
     get_stats,
     get_topic,
     init_db,
@@ -35,13 +40,16 @@ from .db import (
     upsert_topic,
 )
 from .digest_api import render_digest_markdown, serialize_digest_item
+from .enrichment import enrich_repo, enrich_repos_batch
+from .feeds import build_rss_xml, send_telegram_digest
 from .github_radar import (
     check_github_rate_limit,
     purge_noise_repos,
     scan_all_topics,
     scan_topic,
 )
-from .summarizer import list_ollama_models, summarize_repo
+from .scheduler import get_scheduler_status, start_scheduler, stop_scheduler
+from .summarizer import compare_repos_with_ai, list_ollama_models, summarize_repo
 from .translator import (
     SUPPORTED_LANGUAGES,
     translate_repo_description,
@@ -53,7 +61,11 @@ from .translator import (
 async def lifespan(_app: FastAPI):
     init_db()
     purge_noise_repos()
-    yield
+    start_scheduler()
+    try:
+        yield
+    finally:
+        await stop_scheduler()
 
 
 app = FastAPI(title="Huginn", version=__version__, lifespan=lifespan)
@@ -135,6 +147,25 @@ class SettingsPayload(BaseModel):
     llm_model: str | None = None
     ollama_url: str | None = None
     ollama_model: str | None = None
+    scan_interval_hours: int | None = None
+    telegram_bot_token: str | None = None
+    telegram_chat_id: str | None = None
+
+
+class EnrichBatchPayload(BaseModel):
+    repo_ids: list[int] = Field(..., min_length=1, max_length=30)
+
+
+class ComparePayload(BaseModel):
+    repo_ids: list[int] = Field(..., min_length=2, max_length=4)
+    with_ai: bool = False
+
+
+class TelegramSendPayload(BaseModel):
+    topic_slug: str | None = None
+    lens: str = "all"
+    limit: int = Field(default=6, ge=1, le=10)
+    lang: str = "ru"
 
 
 @app.get("/")
@@ -148,6 +179,8 @@ async def api_stats() -> dict[str, Any]:
     stats["llm_configured"] = is_llm_configured()
     stats["llm_provider"] = get_llm_provider()
     stats["github_authenticated"] = bool(get_github_token())
+    stats["telegram_configured"] = is_telegram_configured()
+    stats["scheduler"] = get_scheduler_status()
     stats["version"] = __version__
     return stats
 
@@ -295,6 +328,11 @@ async def api_get_settings() -> dict[str, Any]:
         "llm_model": get_llm_model(),
         "ollama_url": get_ollama_url(),
         "ollama_model": get_ollama_model(),
+        "scan_interval_hours": get_scan_interval_hours(),
+        "telegram_bot_token_set": bool(get_telegram_bot_token()),
+        "telegram_bot_token_masked": _mask_secret(get_telegram_bot_token()),
+        "telegram_chat_id": get_telegram_chat_id(),
+        "telegram_configured": is_telegram_configured(),
     }
 
 
@@ -319,6 +357,12 @@ async def api_save_settings(payload: SettingsPayload) -> dict[str, Any]:
         updates["OLLAMA_URL"] = payload.ollama_url
     if payload.ollama_model is not None:
         updates["OLLAMA_MODEL"] = payload.ollama_model
+    if payload.scan_interval_hours is not None:
+        updates["SCAN_INTERVAL_HOURS"] = str(max(0, int(payload.scan_interval_hours)))
+    if payload.telegram_bot_token is not None and payload.telegram_bot_token != "__KEEP__":
+        updates["TELEGRAM_BOT_TOKEN"] = payload.telegram_bot_token
+    if payload.telegram_chat_id is not None:
+        updates["TELEGRAM_CHAT_ID"] = payload.telegram_chat_id
 
     if updates:
         update_env_values(updates)
@@ -362,6 +406,65 @@ async def api_translate_batch(payload: TranslateBatchPayload) -> dict[str, Any]:
         target_lang=payload.target_lang,
         force=payload.force,
     )
+
+
+@app.post("/api/repos/{repo_id}/enrich")
+async def api_enrich_repo(repo_id: int, force: bool = False) -> dict[str, Any]:
+    try:
+        return await enrich_repo(repo_id, force=force)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/repos/enrich-batch")
+async def api_enrich_batch(payload: EnrichBatchPayload) -> dict[str, Any]:
+    return await enrich_repos_batch(payload.repo_ids, limit=12)
+
+
+@app.post("/api/repos/compare")
+async def api_compare_repos(payload: ComparePayload) -> dict[str, Any]:
+    repos = [r for rid in payload.repo_ids if (r := get_repo_by_id(rid))]
+    if len(repos) < 2:
+        raise HTTPException(status_code=400, detail="Выберите минимум 2 репозитория")
+    result: dict[str, Any] = {"repos": repos, "ai": None}
+    if payload.with_ai:
+        try:
+            result["ai"] = await compare_repos_with_ai(payload.repo_ids)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return result
+
+
+@app.get("/rss.xml")
+async def rss_feed(
+    topic: str | None = Query(default=None),
+    lens: str = Query(default="all"),
+    limit: int = Query(default=25, ge=1, le=50),
+    lang: str = Query(default="ru"),
+) -> PlainTextResponse:
+    repos = list_repos(topic_slug=topic or None, lens=lens, sort="momentum", limit=limit)
+    topic_obj = get_topic(topic) if topic else None
+    title = f"Huginn — {topic_obj['name']}" if topic_obj else "Huginn — Радар трендов GitHub"
+    xml = build_rss_xml(repos, title=title, lang=lang)
+    return PlainTextResponse(xml, media_type="application/rss+xml; charset=utf-8")
+
+
+@app.post("/api/telegram/send")
+async def api_send_telegram(payload: TelegramSendPayload) -> dict[str, Any]:
+    repos = list_repos(
+        topic_slug=payload.topic_slug or None,
+        lens=payload.lens,
+        sort="momentum",
+        limit=payload.limit,
+    )
+    topic_obj = get_topic(payload.topic_slug) if payload.topic_slug else None
+    title = f"Huginn — {topic_obj['name']}" if topic_obj else "Huginn — Дайджест GitHub"
+    try:
+        return await send_telegram_digest(repos, title=title, lang=payload.lang)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get(

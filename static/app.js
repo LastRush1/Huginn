@@ -1,11 +1,13 @@
 const state = {
   view: "all",        // "all" | "bookmarked" | "hidden" | "topic"
   topicSlug: null,
-  lens: "all",        // "all" | "rising" | "hot"
+  lens: "all",        // "all" | "rising" | "hot" | "weekly"
+  displayMode: localStorage.getItem("huginn_display_mode") || "cards",
   search: "",
   sort: "momentum",
   translateLang: localStorage.getItem("huginn_translate_lang") || "auto",
   showOriginalIds: new Set(),
+  compareIds: new Set(),
   topics: [],
   repos: [],
   stats: null,
@@ -196,7 +198,29 @@ function updateNavSelection() {
   }
 }
 
+function updateRssLink() {
+  const params = new URLSearchParams();
+  if (state.view === "topic" && state.topicSlug) params.set("topic", state.topicSlug);
+  if (state.lens !== "all") params.set("lens", state.lens);
+  const qs = params.toString();
+  const link = $("#link-rss");
+  if (link) link.href = qs ? `/rss.xml?${qs}` : "/rss.xml";
+}
+
+function updateCompareBar() {
+  const bar = $("#compare-bar");
+  const count = state.compareIds.size;
+  if (count === 0) {
+    bar.classList.add("hidden");
+    return;
+  }
+  bar.classList.remove("hidden");
+  $("#compare-bar-text").textContent = `Выбрано для сравнения: ${count} / 4`;
+  $("#btn-compare-open").disabled = count < 2;
+}
+
 async function loadRepos() {
+  updateRssLink();
   const params = new URLSearchParams();
   if (state.view === "topic" && state.topicSlug) params.set("topic", state.topicSlug);
   if (state.view === "bookmarked") params.set("bookmarked", "true");
@@ -312,12 +336,31 @@ function renderRepoCard(repo) {
     }
   }
 
+  const previewHtml = repo.preview_image
+    ? `<a class="preview-wrap" href="${escapeHtml(repo.preview_image)}" target="_blank" rel="noopener">
+        <img class="preview-img" src="${escapeHtml(repo.preview_image)}" alt="${escapeHtml(repo.full_name)}" loading="lazy" onerror="this.parentElement.remove()" />
+      </a>`
+    : "";
+
+  const releaseBadge = repo.latest_release
+    ? `<span class="badge badge-release">🏷 ${escapeHtml(repo.latest_release)}</span>`
+    : "";
+
+  const hnBadge =
+    repo.hn_points > 0
+      ? `<a class="badge badge-hn" href="${escapeHtml(repo.hn_url || "https://news.ycombinator.com")}" target="_blank" rel="noopener">🟠 HN ${repo.hn_points}</a>`
+      : "";
+
+  const isComparing = state.compareIds.has(repo.id);
+
   return `<article class="card" data-repo-id="${repo.id}">
     <div class="card-header">
       <div class="card-identity">
         <div class="repo-link-row">
           <a class="repo-name" href="${escapeHtml(repo.html_url)}" target="_blank" rel="noopener">${escapeHtml(repo.full_name)}</a>
           ${lensBadge}
+          ${releaseBadge}
+          ${hnBadge}
         </div>
         <div class="meta-row">
           ${repo.language ? `<span><span class="lang-dot" style="background:${langColor}"></span>${escapeHtml(repo.language)}</span>` : ""}
@@ -336,6 +379,7 @@ function renderRepoCard(repo) {
       </div>
     </div>
 
+    ${previewHtml}
     ${bodyHtml}
 
     <div class="card-footer">
@@ -344,6 +388,9 @@ function renderRepoCard(repo) {
           ${s ? "⟳ Обновить ИИ-разбор" : "✦ Разобрать с ИИ"}
         </button>
         ${translateBtnHtml}
+        <button class="btn btn-ghost btn-sm ${isComparing ? "btn-compare-active" : ""}" data-compare="${repo.id}">
+          ${isComparing ? "⚖ В сравнении" : "⚖ Сравнить"}
+        </button>
         <button class="btn btn-ghost btn-sm" data-bookmark="${repo.id}" data-val="${repo.is_bookmarked ? "0" : "1"}">
           ${repo.is_bookmarked ? "★ В избранном" : "☆ В избранное"}
         </button>
@@ -357,6 +404,63 @@ function renderRepoCard(repo) {
   </article>`;
 }
 
+function renderTableView() {
+  const rows = state.repos
+    .map((repo) => {
+      const s = repo.summary;
+      const tr = getActiveTranslation(repo);
+      const desc = s?.headline || s?.what_is_it || tr?.translated_text || repo.description || "—";
+      const deltaText =
+        repo.star_delta > 0 ? `+${formatNumber(repo.star_delta)}` : `~${repo.stars_per_day}/д`;
+      const isComparing = state.compareIds.has(repo.id);
+      const hnHtml =
+        repo.hn_points > 0
+          ? `<a class="badge badge-hn" href="${escapeHtml(repo.hn_url)}" target="_blank" rel="noopener">HN ${repo.hn_points}</a>`
+          : "";
+
+      return `<tr>
+        <td>
+          <div class="repo-link-row">
+            <a class="repo-name" href="${escapeHtml(repo.html_url)}" target="_blank" rel="noopener">${escapeHtml(repo.full_name)}</a>
+            ${hnHtml}
+          </div>
+          <div class="hint" style="margin-top:4px;max-width:420px;">${escapeHtml(desc.slice(0, 150))}</div>
+        </td>
+        <td>${escapeHtml(repo.language || "—")}</td>
+        <td>${escapeHtml(repo.license_name || "—")}</td>
+        <td style="font-family:var(--font-mono);white-space:nowrap;">
+          <div>★ ${formatNumber(repo.stars)}</div>
+          <div class="metric-velocity">${escapeHtml(deltaText)}</div>
+        </td>
+        <td>
+          <div>${escapeHtml(s?.requirements || "—")}</div>
+          ${repo.latest_release ? `<span class="badge badge-release">${escapeHtml(repo.latest_release)}</span>` : ""}
+        </td>
+        <td style="white-space:nowrap;">
+          <button class="btn btn-ghost btn-sm ${isComparing ? "btn-compare-active" : ""}" data-compare="${repo.id}">⚖</button>
+          <button class="btn btn-ghost btn-sm" data-summarize="${repo.id}" data-force="${s ? "1" : "0"}">✦</button>
+        </td>
+      </tr>`;
+    })
+    .join("");
+
+  return `<div class="repo-table-wrap">
+    <table class="repo-table">
+      <thead>
+        <tr>
+          <th>Репозиторий</th>
+          <th>Язык</th>
+          <th>Лицензия</th>
+          <th>Звёзды / Рост</th>
+          <th>Требования / Релиз</th>
+          <th>Действия</th>
+        </tr>
+      </thead>
+      <tbody>${rows}</tbody>
+    </table>
+  </div>`;
+}
+
 function renderFeed() {
   const feed = $("#feed");
   if (!state.repos.length) {
@@ -368,7 +472,27 @@ function renderFeed() {
     return;
   }
 
-  feed.innerHTML = state.repos.map(renderRepoCard).join("");
+  feed.innerHTML =
+    state.displayMode === "table"
+      ? renderTableView()
+      : state.repos.map(renderRepoCard).join("");
+
+  feed.querySelectorAll("[data-compare]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = Number(btn.dataset.compare);
+      if (state.compareIds.has(id)) {
+        state.compareIds.delete(id);
+      } else {
+        if (state.compareIds.size >= 4) {
+          showToast("Можно сравнить до 4 проектов одновременно");
+          return;
+        }
+        state.compareIds.add(id);
+      }
+      updateCompareBar();
+      renderFeed();
+    });
+  });
 
   feed.querySelectorAll("[data-copy]").forEach((btn) => {
     btn.addEventListener("click", async () => {
@@ -491,6 +615,111 @@ async function runScan() {
   }
 }
 
+async function runEnrichFeed() {
+  const targets = state.repos.filter((r) => !r.enriched_at).slice(0, 12);
+  if (!targets.length) {
+    showToast("Все верхние проекты уже обогащены (превью + HN)");
+    return;
+  }
+  const btn = $("#btn-enrich-feed");
+  const prev = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "Загрузка превью...";
+  try {
+    const res = await api("/api/repos/enrich-batch", {
+      method: "POST",
+      body: JSON.stringify({ repo_ids: targets.map((r) => r.id) }),
+    });
+    showToast(`Обогащено проектов: ${res.enriched}`);
+    await loadRepos();
+  } catch (err) {
+    showBanner(err.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = prev;
+  }
+}
+
+async function runSendTelegram() {
+  if (!state.stats?.telegram_configured) {
+    openSettingsModal();
+    showToast("Укажите Telegram Bot Token и Chat ID в Настройках");
+    return;
+  }
+  const btn = $("#btn-send-tg");
+  btn.disabled = true;
+  try {
+    const res = await api("/api/telegram/send", {
+      method: "POST",
+      body: JSON.stringify({
+        topic_slug: state.view === "topic" ? state.topicSlug : null,
+        lens: state.lens,
+        limit: 6,
+        lang: state.translateLang === "auto" ? "ru" : state.translateLang,
+      }),
+    });
+    showToast(`Отправлено в Telegram (${res.count} проектов)`);
+  } catch (err) {
+    showBanner(err.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function openCompareModal(withAi = false) {
+  const ids = Array.from(state.compareIds);
+  if (ids.length < 2) return;
+  $("#modal-compare").classList.remove("hidden");
+  const aiBox = $("#compare-ai-box");
+  if (!withAi) {
+    aiBox.classList.add("hidden");
+    aiBox.innerHTML = "";
+  } else {
+    aiBox.classList.remove("hidden");
+    aiBox.innerHTML = "<span>ИИ сравнивает выбранные проекты...</span>";
+  }
+
+  try {
+    const res = await api("/api/repos/compare", {
+      method: "POST",
+      body: JSON.stringify({ repo_ids: ids, with_ai: withAi }),
+    });
+    const repos = res.repos || [];
+    const headerCols = repos.map((r) => `<th><a href="${escapeHtml(r.html_url)}" target="_blank" rel="noopener">${escapeHtml(r.full_name)}</a></th>`).join("");
+    const row = (label, fn) => `<tr><th>${label}</th>${repos.map((r) => `<td>${fn(r)}</td>`).join("")}</tr>`;
+    $("#compare-table-wrap").innerHTML = `<div class="repo-table-wrap">
+      <table class="repo-table">
+        <thead><tr><th>Параметр</th>${headerCols}</tr></thead>
+        <tbody>
+          ${row("Звёзды", (r) => `★ ${formatNumber(r.stars)}`)}
+          ${row("Скорость", (r) => `~${r.stars_per_day}/день`)}
+          ${row("Форки", (r) => formatNumber(r.forks))}
+          ${row("Язык", (r) => escapeHtml(r.language || "—"))}
+          ${row("Лицензия", (r) => escapeHtml(r.license_name || "—"))}
+          ${row("Релиз", (r) => escapeHtml(r.latest_release || "—"))}
+          ${row("Hacker News", (r) => (r.hn_points ? `🟠 ${r.hn_points}` : "—"))}
+          ${row("Требования", (r) => escapeHtml(r.summary?.requirements || "—"))}
+          ${row("Суть", (r) => escapeHtml(r.summary?.what_is_it || r.description || "—"))}
+        </tbody>
+      </table>
+    </div>`;
+
+    if (res.ai) {
+      const recs = (res.ai.recommendations || [])
+        .map(
+          (x) =>
+            `<div><strong>${escapeHtml(x.repo)}</strong>: ${escapeHtml(x.best_for)}<br/><span class="hint">+ ${escapeHtml(x.pros)} | − ${escapeHtml(x.cons)}</span></div>`
+        )
+        .join("");
+      aiBox.classList.remove("hidden");
+      aiBox.innerHTML = `<div><strong>Вердикт ИИ (${escapeHtml(res.ai.model || "")}):</strong> ${escapeHtml(res.ai.verdict)}</div>${recs}`;
+    }
+  } catch (err) {
+    aiBox.classList.remove("hidden");
+    aiBox.innerHTML = `<span style="color:var(--danger)">${escapeHtml(err.message)}</span>`;
+  }
+}
+
 async function runTranslateFeed() {
   const targets = state.repos.filter(
     (r) => !r.summary && (r.description || "").trim()
@@ -597,6 +826,13 @@ async function openSettingsModal() {
   $("#set-ollama-url").value = s.ollama_url || "http://127.0.0.1:11434";
   $("#set-ollama-model").value = s.ollama_model || "qwen2.5:7b";
 
+  $("#set-scan-interval").value = s.scan_interval_hours ?? 24;
+  $("#set-tg-chat").value = s.telegram_chat_id || "";
+  $("#set-tg-token").value = "";
+  $("#set-tg-token").placeholder = s.telegram_bot_token_set
+    ? `Сохранён: ${s.telegram_bot_token_masked}`
+    : "123456:ABC... (от @BotFather)";
+
   switchProviderTab(s.llm_provider || "gemini");
   $("#modal-settings").classList.remove("hidden");
 }
@@ -610,7 +846,12 @@ async function saveSettings(e) {
     llm_model: $("#set-llm-model").value.trim(),
     ollama_url: $("#set-ollama-url").value.trim(),
     ollama_model: $("#set-ollama-model").value.trim(),
+    scan_interval_hours: Number($("#set-scan-interval").value || 0),
+    telegram_chat_id: $("#set-tg-chat").value.trim(),
   };
+  if ($("#set-tg-token").value.trim()) {
+    payload.telegram_bot_token = $("#set-tg-token").value.trim();
+  }
   if ($("#set-github-token").value.trim()) {
     payload.github_token = $("#set-github-token").value.trim();
   }
@@ -717,6 +958,26 @@ function bindEvents() {
   });
 
   $("#btn-translate-feed").addEventListener("click", runTranslateFeed);
+  $("#btn-enrich-feed").addEventListener("click", runEnrichFeed);
+  $("#btn-send-tg").addEventListener("click", runSendTelegram);
+  $("#btn-compare-open").addEventListener("click", () => openCompareModal(false));
+  $("#btn-compare-ai").addEventListener("click", () => openCompareModal(true));
+  $("#btn-compare-clear").addEventListener("click", () => {
+    state.compareIds.clear();
+    updateCompareBar();
+    renderFeed();
+  });
+
+  $$(".view-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.display === state.displayMode);
+    btn.addEventListener("click", () => {
+      state.displayMode = btn.dataset.display;
+      localStorage.setItem("huginn_display_mode", state.displayMode);
+      $$(".view-btn").forEach((b) => b.classList.toggle("active", b === btn));
+      renderFeed();
+    });
+  });
+
   $("#btn-scan").addEventListener("click", runScan);
   $("#btn-batch-ai").addEventListener("click", runBatchSummarize);
   $("#btn-open-settings").addEventListener("click", openSettingsModal);
