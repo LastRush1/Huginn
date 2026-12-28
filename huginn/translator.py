@@ -358,10 +358,12 @@ async def translate_repos_batch(
                                 try:
                                     tr, src = await _llm_translate_one(orig_text, eff_target)
                                 except Exception as llm_exc:
-                                    errors.append(f"#{rid}: {llm_exc}")
+                                    msg = str(llm_exc).strip() or type(llm_exc).__name__
+                                    errors.append(f"#{rid}: {msg}")
                                     continue
                             else:
-                                errors.append(f"#{rid}: {mm_exc}")
+                                msg = str(mm_exc).strip() or type(mm_exc).__name__
+                                errors.append(f"#{rid}: {msg}")
                                 continue
 
                         save_translation(rid, eff_target, src, tr)

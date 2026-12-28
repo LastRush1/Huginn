@@ -61,12 +61,40 @@ class TestHuginnCore(unittest.TestCase):
                 }
             )
         )
+        self.assertTrue(
+            is_noise_repo(
+                {
+                    "name": "-NSFW-AI-Image-Video-Generator",
+                    "description": "2026 reviews and comparisons of AI companions",
+                    "language": "",
+                    "stargazers_count": 2600,
+                    "forks_count": 4,
+                    "size": 200,
+                    "pushed_at": recent,
+                }
+            )
+        )
+        self.assertTrue(
+            is_noise_repo(
+                {
+                    "name": "bot-farm-stars",
+                    "description": "Compare AI tools and read full reviews",
+                    "language": "Python",
+                    "stargazers_count": 3100,
+                    "forks_count": 5,
+                    "size": 500,
+                    "pushed_at": recent,
+                }
+            )
+        )
         self.assertFalse(
             is_noise_repo(
                 {
                     "name": "real-tts-engine",
                     "description": "fast neural tts",
                     "language": "Python",
+                    "stargazers_count": 450,
+                    "forks_count": 40,
                     "size": 1200,
                     "pushed_at": recent,
                 }

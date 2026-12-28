@@ -13,15 +13,22 @@ from .db import get_conn, get_topic, list_topics, mark_topic_scanned, utcnow_iso
 
 GITHUB_API = "https://api.github.com"
 
-# Trendshift-inspired anti-noise patterns
+# Trendshift-inspired anti-noise patterns (lists, cheatsheets, SEO/NSFW spam farms)
 NOISE_NAME_RE = re.compile(
     r"(^awesome[-_]|[-_]awesome$|cheatsheet|cheat[-_]sheet|interview[-_]questions|"
-    r"roadmap|study[-_]guide|curated[-_]list|reading[-_]list|free[-_]books)",
+    r"roadmap|study[-_]guide|curated[-_]list|reading[-_]list|free[-_]books|"
+    r"\bnsfw\b|hentai|futa|futanari|porn|no[-_]filter|uncensored|crack|keygen)",
     re.IGNORECASE,
 )
 NOISE_DESC_RE = re.compile(
     r"(\bawesome list\b|\bcurated list\b|\bcheat\s?sheet\b|\binterview questions\b|"
-    r"\bcollection of links\b|\breading list\b|\bstudy notes\b|\bmirror of\b)",
+    r"\bcollection of links\b|\breading list\b|\bstudy notes\b|\bmirror of\b|"
+    r"\breviews and comparisons\b|\bcompare ai\b|\bfull guides:\b|\bnsfw\b|"
+    r"\bai companions\b|\bfree generator\b|\bread full reviews\b)",
+    re.IGNORECASE,
+)
+NOISE_TOPIC_RE = re.compile(
+    r"(nsfw|futa|futanari|hentai|porn|uncensored|ai-girlfriend|ai-boyfriend|crack|keygen)",
     re.IGNORECASE,
 )
 
@@ -45,17 +52,29 @@ def _parse_iso(ts: str) -> datetime:
 
 
 def is_noise_repo(item: dict[str, Any]) -> bool:
-    """Filter out awesome-lists, forks, archived repos, dead repos, and empty text collections."""
+    """Filter out awesome-lists, forks, archived repos, dead repos, and SEO/NSFW star-farm spam."""
     if item.get("fork") or item.get("archived") or item.get("disabled"):
         return True
 
     name = item.get("name") or ""
     desc = item.get("description") or ""
+    topics = item.get("topics") or []
     if NOISE_NAME_RE.search(name) or NOISE_DESC_RE.search(desc):
         return True
+    if any(NOISE_TOPIC_RE.search(str(t)) for t in topics):
+        return True
 
-    # Filter out repos without detected code language and tiny size (often pure markdown lists)
-    if not item.get("language") and int(item.get("size") or 0) < 80:
+    language = (item.get("language") or "").strip()
+    stars = int(item.get("stargazers_count") or item.get("stars") or 0)
+    forks = int(item.get("forks_count") or item.get("forks") or 0)
+    size = int(item.get("size") or 0)
+
+    # Filter out repos with no detected code language (almost always markdown spam / link farms)
+    if not language and (size < 300 or stars >= 150 or forks < 10):
+        return True
+
+    # Filter out bot-farmed star spikes (e.g. 2600 stars with 4 forks = 0.15% fork ratio)
+    if stars >= 500 and (forks / max(stars, 1)) < 0.008:
         return True
 
     # Filter out dead repositories (no commits/pushes in the last 60 days)
@@ -65,6 +84,34 @@ def is_noise_repo(item: dict[str, Any]) -> bool:
         return True
 
     return False
+
+
+def purge_noise_repos() -> int:
+    """Remove previously saved repos that match current anti-noise / anti-spam rules."""
+    removed = 0
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT id, name, description, language, topics_json, stars, forks, pushed_at FROM repos"
+        ).fetchall()
+        to_delete: list[int] = []
+        for row in rows:
+            item = {
+                "name": row["name"],
+                "description": row["description"],
+                "language": row["language"],
+                "topics": json.loads(row["topics_json"] or "[]"),
+                "stars": row["stars"],
+                "forks": row["forks"],
+                "pushed_at": row["pushed_at"],
+                "size": 0,
+            }
+            if is_noise_repo(item):
+                to_delete.append(int(row["id"]))
+        if to_delete:
+            placeholders = ",".join("?" for _ in to_delete)
+            conn.execute(f"DELETE FROM repos WHERE id IN ({placeholders})", to_delete)
+            removed = len(to_delete)
+    return removed
 
 
 def _build_queries(topic: dict[str, Any]) -> list[str]:

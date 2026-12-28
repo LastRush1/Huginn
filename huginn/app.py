@@ -33,7 +33,12 @@ from .db import (
     set_repo_flags,
     upsert_topic,
 )
-from .github_radar import check_github_rate_limit, scan_all_topics, scan_topic
+from .github_radar import (
+    check_github_rate_limit,
+    purge_noise_repos,
+    scan_all_topics,
+    scan_topic,
+)
 from .summarizer import list_ollama_models, summarize_repo
 from .translator import (
     SUPPORTED_LANGUAGES,
@@ -45,6 +50,7 @@ from .translator import (
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
+    purge_noise_repos()
     yield
 
 
