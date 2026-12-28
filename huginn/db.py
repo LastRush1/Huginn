@@ -64,6 +64,28 @@ DEFAULT_TOPICS: list[dict[str, Any]] = [
         "max_stars": 15000,
         "days_back": 90,
     },
+    {
+        "slug": "web-sites",
+        "name": "Сайты и веб-инструменты",
+        "icon": "🌐",
+        "description": "Фреймворки, генераторы сайтов, UI-библиотеки, CMS и конструкторы веб-приложений",
+        "keywords": ["web-framework", "website-builder", "ui-components", "static-site-generator", "cms"],
+        "language": "",
+        "min_stars": 40,
+        "max_stars": 20000,
+        "days_back": 120,
+    },
+    {
+        "slug": "science",
+        "name": "Научные исследования",
+        "icon": "🔬",
+        "description": "Научные вычисления, биоинформатика, физика, анализ научных статей и AI for Science",
+        "keywords": ["scientific-computing", "bioinformatics", "arxiv", "physics-simulation", "computational-science"],
+        "language": "",
+        "min_stars": 25,
+        "max_stars": 15000,
+        "days_back": 150,
+    },
 ]
 
 
