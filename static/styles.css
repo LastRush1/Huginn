@@ -64,11 +64,11 @@ code {
   padding: 18px 14px;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 16px;
   position: sticky;
   top: 0;
   height: 100vh;
-  overflow-y: auto;
+  overflow: hidden;
 }
 
 .brand {
@@ -106,11 +106,35 @@ code {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  flex-shrink: 0;
 }
 
 .nav-topics-wrap {
   flex: 1;
   min-height: 0;
+  flex-shrink: 1;
+  overflow: hidden;
+}
+
+.topics-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-right: 4px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.topics-list::-webkit-scrollbar {
+  width: 5px;
+}
+
+.topics-list::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
 }
 
 .nav-header-row {
@@ -204,6 +228,8 @@ code {
   gap: 8px;
   padding-top: 12px;
   border-top: 1px solid var(--border);
+  flex-shrink: 0;
+  background: var(--bg-elev);
 }
 
 .status-pill {
