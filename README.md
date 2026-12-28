@@ -1,4 +1,6 @@
-# Huginn
+# Huginn — GitHub Trend Radar & AI Repo Digest
+
+> **Self-hosted GitHub Trending alternative** (inspired by Trendshift, OSS Insight, DataAIHub, and HelloGitHub) that tracks **fast-rising open-source repositories by custom topics**, measures **star velocity**, filters out awesome-list/SEO spam, and generates **structured AI digests** using **local LLMs (Ollama, LM Studio)** or free cloud APIs (**Gemini, OpenRouter, Groq**). Includes **README previews, Hacker News signals, side-by-side AI comparison, RSS feed, Telegram digest, Docker**, and an **AI-agent API (`/api/v1/digest`, `/llms.txt`)**.
 
 **Huginn** — локальный веб-радар трендов GitHub с отслеживанием скорости роста звёзд и ИИ-дайджестами на русском языке.
 
