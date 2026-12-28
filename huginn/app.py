@@ -35,6 +35,11 @@ from .db import (
 )
 from .github_radar import check_github_rate_limit, scan_all_topics, scan_topic
 from .summarizer import list_ollama_models, summarize_repo
+from .translator import (
+    SUPPORTED_LANGUAGES,
+    translate_repo_description,
+    translate_repos_batch,
+)
 
 
 @asynccontextmanager
@@ -94,6 +99,17 @@ class SummarizePayload(BaseModel):
 class SummarizeBatchPayload(BaseModel):
     topic_slug: str | None = None
     limit: int = Field(default=5, ge=1, le=15)
+
+
+class TranslatePayload(BaseModel):
+    target_lang: str = "auto"
+    force: bool = False
+
+
+class TranslateBatchPayload(BaseModel):
+    repo_ids: list[int] = Field(..., min_length=1, max_length=60)
+    target_lang: str = "auto"
+    force: bool = False
 
 
 class RepoFlagsPayload(BaseModel):
@@ -310,3 +326,31 @@ async def api_github_rate_limit() -> dict[str, Any]:
 async def api_ollama_models() -> dict[str, Any]:
     models = await list_ollama_models()
     return {"models": models, "ollama_url": get_ollama_url()}
+
+
+@app.get("/api/languages")
+async def api_languages() -> dict[str, str]:
+    return SUPPORTED_LANGUAGES
+
+
+@app.post("/api/repos/{repo_id}/translate")
+async def api_translate_repo(repo_id: int, payload: TranslatePayload) -> dict[str, Any]:
+    try:
+        return await translate_repo_description(
+            repo_id,
+            target_lang=payload.target_lang,
+            force=payload.force,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/repos/translate-batch")
+async def api_translate_batch(payload: TranslateBatchPayload) -> dict[str, Any]:
+    return await translate_repos_batch(
+        payload.repo_ids,
+        target_lang=payload.target_lang,
+        force=payload.force,
+    )

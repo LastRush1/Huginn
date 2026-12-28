@@ -4,6 +4,8 @@ const state = {
   lens: "all",        // "all" | "rising" | "hot"
   search: "",
   sort: "momentum",
+  translateLang: localStorage.getItem("huginn_translate_lang") || "auto",
+  showOriginalIds: new Set(),
   topics: [],
   repos: [],
   stats: null,
@@ -207,6 +209,21 @@ async function loadRepos() {
   renderFeed();
 }
 
+function resolveEffectiveTargetLang(text, requested) {
+  if (requested && requested !== "auto") return requested;
+  const letters = (text || "").match(/\p{L}/gu) || [];
+  if (!letters.length) return "ru";
+  const cyr = (text || "").match(/[а-яА-ЯёЁ]/g) || [];
+  return cyr.length / letters.length >= 0.4 ? "en" : "ru";
+}
+
+function getActiveTranslation(repo) {
+  const effective = resolveEffectiveTargetLang(repo.description || "", state.translateLang);
+  const tr = (repo.translations || {})[effective];
+  if (!tr) return null;
+  return { ...tr, target_lang: effective };
+}
+
 function renderRepoCard(repo) {
   const s = repo.summary;
   const langColor = LANG_COLORS[repo.language] || "#60a5fa";
@@ -219,6 +236,10 @@ function renderRepoCard(repo) {
     repo.star_delta > 0
       ? `+${formatNumber(repo.star_delta)} (${repo.growth_pct}%)`
       : `~${repo.stars_per_day}/день`;
+
+  const tr = getActiveTranslation(repo);
+  const showingOriginal = state.showOriginalIds.has(repo.id);
+  const hasDesc = Boolean((repo.description || "").trim());
 
   let bodyHtml = "";
   if (s) {
@@ -263,10 +284,32 @@ function renderRepoCard(repo) {
       .slice(0, 6)
       .map((t) => `<span class="tag">#${escapeHtml(t)}</span>`)
       .join("");
+
+    let descHtml = "";
+    if (tr && !showingOriginal) {
+      const pair = `${escapeHtml(tr.source_lang)} → ${escapeHtml(tr.target_lang)}`;
+      descHtml = `<p class="raw-desc"><span class="translation-pill">${pair}</span>${escapeHtml(tr.translated_text)}</p>`;
+    } else {
+      descHtml = `<p class="raw-desc">${escapeHtml(repo.description || "Описание не указано на GitHub.")}</p>`;
+    }
+
     bodyHtml = `
-      <p class="raw-desc">${escapeHtml(repo.description || "Описание не указано на GitHub.")}</p>
+      ${descHtml}
       ${rawTags ? `<div class="tags-row">${rawTags}</div>` : ""}
     `;
+  }
+
+  let translateBtnHtml = "";
+  if (hasDesc && !s) {
+    if (tr) {
+      translateBtnHtml = `<button class="btn btn-ghost btn-sm" data-toggle-orig="${repo.id}">
+        ${showingOriginal ? "🌐 Показать перевод" : "Оригинал"}
+      </button>`;
+    } else {
+      translateBtnHtml = `<button class="btn btn-ghost btn-sm" data-translate="${repo.id}">
+        🌐 Перевести
+      </button>`;
+    }
   }
 
   return `<article class="card" data-repo-id="${repo.id}">
@@ -300,6 +343,7 @@ function renderRepoCard(repo) {
         <button class="btn ${s ? "btn-ghost" : "btn-secondary"} btn-sm" data-summarize="${repo.id}" data-force="${s ? "1" : "0"}">
           ${s ? "⟳ Обновить ИИ-разбор" : "✦ Разобрать с ИИ"}
         </button>
+        ${translateBtnHtml}
         <button class="btn btn-ghost btn-sm" data-bookmark="${repo.id}" data-val="${repo.is_bookmarked ? "0" : "1"}">
           ${repo.is_bookmarked ? "★ В избранном" : "☆ В избранное"}
         </button>
@@ -330,6 +374,46 @@ function renderFeed() {
     btn.addEventListener("click", async () => {
       await navigator.clipboard.writeText(btn.dataset.copy);
       showToast("Команда скопирована");
+    });
+  });
+
+  feed.querySelectorAll("[data-translate]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = Number(btn.dataset.translate);
+      btn.disabled = true;
+      btn.textContent = "Перевод...";
+      try {
+        const res = await api(`/api/repos/${id}/translate`, {
+          method: "POST",
+          body: JSON.stringify({ target_lang: state.translateLang }),
+        });
+        const repo = state.repos.find((r) => r.id === id);
+        if (repo) {
+          repo.translations = repo.translations || {};
+          repo.translations[res.target_lang] = {
+            source_lang: res.source_lang,
+            translated_text: res.translated_text,
+          };
+          state.showOriginalIds.delete(id);
+        }
+        renderFeed();
+      } catch (err) {
+        showBanner(err.message, true);
+        btn.disabled = false;
+        btn.textContent = "🌐 Перевести";
+      }
+    });
+  });
+
+  feed.querySelectorAll("[data-toggle-orig]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = Number(btn.dataset.toggleOrig);
+      if (state.showOriginalIds.has(id)) {
+        state.showOriginalIds.delete(id);
+      } else {
+        state.showOriginalIds.add(id);
+      }
+      renderFeed();
     });
   });
 
@@ -399,6 +483,51 @@ async function runScan() {
       showBanner(res.errors[0], true);
     }
     await Promise.all([loadStats(), loadTopics(), loadRepos()]);
+  } catch (err) {
+    showBanner(err.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = prevText;
+  }
+}
+
+async function runTranslateFeed() {
+  const targets = state.repos.filter(
+    (r) => !r.summary && (r.description || "").trim()
+  );
+  if (!targets.length) {
+    showToast("Нет непереведённых описаний в ленте");
+    return;
+  }
+  const btn = $("#btn-translate-feed");
+  const prevText = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "Перевод...";
+  showBanner("");
+  try {
+    const res = await api("/api/repos/translate-batch", {
+      method: "POST",
+      body: JSON.stringify({
+        repo_ids: targets.map((r) => r.id),
+        target_lang: state.translateLang,
+      }),
+    });
+    for (const item of res.results || []) {
+      const repo = state.repos.find((r) => r.id === item.repo_id);
+      if (repo && item.translated_text) {
+        repo.translations = repo.translations || {};
+        repo.translations[item.target_lang] = {
+          source_lang: item.source_lang,
+          translated_text: item.translated_text,
+        };
+        state.showOriginalIds.delete(repo.id);
+      }
+    }
+    renderFeed();
+    showToast(`Переведено описаний: ${res.translated}`);
+    if (res.errors && res.errors.length) {
+      showBanner(res.errors[0], true);
+    }
   } catch (err) {
     showBanner(err.message, true);
   } finally {
@@ -578,6 +707,16 @@ function bindEvents() {
     loadRepos();
   });
 
+  const trSelect = $("#translate-lang");
+  trSelect.value = state.translateLang;
+  trSelect.addEventListener("change", (e) => {
+    state.translateLang = e.target.value;
+    localStorage.setItem("huginn_translate_lang", state.translateLang);
+    state.showOriginalIds.clear();
+    renderFeed();
+  });
+
+  $("#btn-translate-feed").addEventListener("click", runTranslateFeed);
   $("#btn-scan").addEventListener("click", runScan);
   $("#btn-batch-ai").addEventListener("click", runBatchSummarize);
   $("#btn-open-settings").addEventListener("click", openSettingsModal);

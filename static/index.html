@@ -91,6 +91,27 @@
         </div>
 
         <div class="toolbar-right">
+          <div class="translate-controls">
+            <select id="translate-lang" class="select-input" aria-label="Язык перевода" title="Язык перевода описаний">
+              <option value="auto">🌐 Авто (→ RU / RU → EN)</option>
+              <option value="ru">→ Русский</option>
+              <option value="en">→ English</option>
+              <option value="uk">→ Українська</option>
+              <option value="de">→ Deutsch</option>
+              <option value="es">→ Español</option>
+              <option value="fr">→ Français</option>
+              <option value="zh-CN">→ 中文 (简体)</option>
+              <option value="ja">→ 日本語</option>
+              <option value="ko">→ 한국어</option>
+              <option value="pt">→ Português</option>
+              <option value="it">→ Italiano</option>
+              <option value="tr">→ Türkçe</option>
+              <option value="pl">→ Polski</option>
+            </select>
+            <button class="btn btn-secondary" id="btn-translate-feed" title="Перевести все видимые описания в ленте">
+              🌐 Перевести ленту
+            </button>
+          </div>
           <div class="search-box">
             <input type="search" id="search-input" placeholder="Поиск по названию, сути, тегам..." />
           </div>

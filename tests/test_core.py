@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from huginn.app import app
 from huginn.github_radar import _compute_metrics, is_noise_repo
 from huginn.summarizer import _extract_json
+from huginn.translator import resolve_target_lang
 
 
 class TestHuginnCore(unittest.TestCase):
@@ -93,6 +94,12 @@ class TestHuginnCore(unittest.TestCase):
         parsed = _extract_json(raw)
         self.assertEqual(parsed["headline"], "Тест")
         self.assertEqual(parsed["tags"], ["tts", "ai"])
+
+    def test_bidirectional_translation_lang_resolution(self) -> None:
+        self.assertEqual(resolve_target_lang("Your own voice AI assistant", "auto"), "ru")
+        self.assertEqual(resolve_target_lang("原生语音桌面 AI Agent", "auto"), "ru")
+        self.assertEqual(resolve_target_lang("Голосовой ИИ ассистент для ПК", "auto"), "en")
+        self.assertEqual(resolve_target_lang("Голосовой ИИ ассистент", "de"), "de")
 
 
 if __name__ == "__main__":

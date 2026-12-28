@@ -169,6 +169,16 @@ def init_db() -> None:
                 generated_at TEXT NOT NULL,
                 FOREIGN KEY (repo_id) REFERENCES repos(id) ON DELETE CASCADE
             );
+
+            CREATE TABLE IF NOT EXISTS translations (
+                repo_id INTEGER NOT NULL,
+                target_lang TEXT NOT NULL,
+                source_lang TEXT NOT NULL DEFAULT 'auto',
+                translated_text TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (repo_id, target_lang),
+                FOREIGN KEY (repo_id) REFERENCES repos(id) ON DELETE CASCADE
+            );
             """
         )
 
@@ -297,6 +307,26 @@ def mark_topic_scanned(slug: str) -> None:
         )
 
 
+def save_translation(
+    repo_id: int,
+    target_lang: str,
+    source_lang: str,
+    translated_text: str,
+) -> None:
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO translations (repo_id, target_lang, source_lang, translated_text, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(repo_id, target_lang) DO UPDATE SET
+                source_lang = excluded.source_lang,
+                translated_text = excluded.translated_text,
+                updated_at = excluded.updated_at
+            """,
+            (repo_id, target_lang, source_lang, translated_text, utcnow_iso()),
+        )
+
+
 def save_summary(repo_id: int, summary: dict[str, Any], model_name: str) -> None:
     with get_conn() as conn:
         conn.execute(
@@ -372,6 +402,23 @@ def _hydrate_repo(conn: sqlite3.Connection, item: dict[str, Any]) -> dict[str, A
         item["summary"] = s
     else:
         item["summary"] = None
+
+    tr_rows = conn.execute(
+        """
+        SELECT target_lang, source_lang, translated_text, updated_at
+        FROM translations
+        WHERE repo_id = ?
+        """,
+        (repo_id,),
+    ).fetchall()
+    item["translations"] = {
+        r["target_lang"]: {
+            "source_lang": r["source_lang"],
+            "translated_text": r["translated_text"],
+            "updated_at": r["updated_at"],
+        }
+        for r in tr_rows
+    }
 
     return item
 

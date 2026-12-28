@@ -399,6 +399,29 @@ code {
   display: flex;
   align-items: center;
   gap: 10px;
+  flex-wrap: wrap;
+}
+
+.translate-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.translation-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  text-transform: uppercase;
+  color: var(--teal);
+  background: var(--teal-soft);
+  border: 1px solid rgba(45, 212, 191, 0.25);
+  padding: 1px 6px;
+  border-radius: 5px;
+  margin-right: 7px;
+  vertical-align: middle;
 }
 
 .search-box input,
