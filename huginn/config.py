@@ -96,7 +96,7 @@ def get_host() -> str:
 
 
 def get_port() -> int:
-    raw = get_env("HUGINN_PORT", "8000")
+    raw = get_env("HUGINN_PORT") or get_env("PORT", "8000") or "8000"
     try:
         return int(raw)
     except ValueError:

@@ -94,6 +94,25 @@ powershell -ExecutionPolicy Bypass -File scripts\uninstall_autostart.ps1
 
 ---
 
+## Запуск в Docker и деплой
+
+### Локально через Docker Compose
+```powershell
+# Создайте пустой .env (если ещё нет)
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+
+docker compose up -d --build
+```
+Приложение откроется на `http://127.0.0.1:8000`, база данных (`data/huginn.db`) и `.env` сохраняются на хосте.  
+Для подключения к локальной Ollama на хост-машине укажите в Настройках URL `http://host.docker.internal:11434`.
+
+### Деплой для всех (Render / Railway / Hugging Face Spaces / VPS)
+Репозиторий готов к деплою по `Dockerfile`:
+- **Render / Railway / VPS:** подключите репозиторий GitHub, выберите тип деплоя **Docker** и при желании задайте переменные окружения (`GITHUB_TOKEN`, `LLM_PROVIDER`, `LLM_API_KEY` / `GEMINI_API_KEY`). Порт подхватывается автоматически из `PORT` или `HUGINN_PORT`.
+- **Hugging Face Spaces (бесплатно):** создайте Space с SDK **Docker**, загрузите репозиторий и задайте `HUGINN_PORT=7860` в настройках Space (или `app_port: 8000` в `README.md` Space).
+
+---
+
 ## Тесты
 
 ```powershell

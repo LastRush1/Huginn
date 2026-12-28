@@ -1,0 +1,15 @@
+services:
+  huginn:
+    build: .
+    container_name: huginn
+    restart: unless-stopped
+    ports:
+      - "${HUGINN_PORT:-8000}:8000"
+    volumes:
+      - ./data:/app/data
+      - ./.env:/app/.env
+    environment:
+      - HUGINN_HOST=0.0.0.0
+      - HUGINN_PORT=8000
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
