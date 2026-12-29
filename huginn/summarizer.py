@@ -15,9 +15,17 @@ from .config import (
     get_llm_provider,
     get_ollama_model,
     get_ollama_url,
+    get_user_hardware,
     is_llm_configured,
 )
-from .db import get_repo_by_id, save_summary
+from .db import (
+    get_repo_by_id,
+    get_topic,
+    get_topic_briefing,
+    list_repos,
+    save_summary,
+    save_topic_briefing,
+)
 from .github_radar import fetch_readme
 
 SYSTEM_PROMPT = (
@@ -35,6 +43,7 @@ USER_PROMPT_TEMPLATE = """Проанализируй GitHub-репозитори
 - "install_cmd": одна главная команда установки или запуска (например "pip install ..." или "git clone ..."), без комментариев
 - "requirements": коротко о требованиях (например "Python 3.10+, GPU 8GB+" или "Node.js 20, только CPU")
 - "tags": массив из 2-4 коротких тегов на русском или английском
+{hardware_instruction}
 
 Метаданные репозитория:
 - Название: {full_name}
@@ -71,6 +80,10 @@ def _extract_json(raw: str) -> dict[str, Any]:
     elif not isinstance(tags, list):
         tags = []
 
+    hw_fit = str(data.get("hardware_fit") or "").strip().lower()
+    if hw_fit not in ("fits", "tight", "cloud_only"):
+        hw_fit = ""
+
     return {
         "headline": str(data.get("headline") or "").strip(),
         "what_is_it": str(data.get("what_is_it") or "").strip(),
@@ -79,6 +92,8 @@ def _extract_json(raw: str) -> dict[str, Any]:
         "how_to_use": str(data.get("how_to_use") or "").strip(),
         "install_cmd": str(data.get("install_cmd") or "").strip(),
         "requirements": str(data.get("requirements") or "").strip(),
+        "hardware_fit": hw_fit,
+        "hardware_note": str(data.get("hardware_note") or "").strip(),
         "tags": [str(t).strip() for t in tags[:5] if str(t).strip()],
     }
 
@@ -188,6 +203,16 @@ async def summarize_repo(repo_id: int, force: bool = False) -> dict[str, Any]:
         )
 
     readme = await fetch_readme(repo["full_name"])
+    user_hw = get_user_hardware()
+    if user_hw:
+        hardware_instruction = (
+            f'- "hardware_fit": оцени, запустится ли проект на ПК пользователя ({user_hw}): '
+            'одно из значений "fits" (пойдёт локально), "tight" (впритык / нужна квантизация), "cloud_only" (нужен мощный сервер или облачный API)\n'
+            '- "hardware_note": 1 короткая фраза почему (до 60 символов)'
+        )
+    else:
+        hardware_instruction = ""
+
     prompt = USER_PROMPT_TEMPLATE.format(
         full_name=repo["full_name"],
         description=repo.get("description") or "Нет описания",
@@ -197,6 +222,7 @@ async def summarize_repo(repo_id: int, force: bool = False) -> dict[str, Any]:
         stars_per_day=repo.get("stars_per_day", 0),
         topics=", ".join(repo.get("topics") or []) or "нет",
         readme=readme or "(README недоступен — опирайся на метаданные)",
+        hardware_instruction=hardware_instruction,
     )
 
     provider = get_llm_provider()
@@ -280,3 +306,68 @@ async def compare_repos_with_ai(repo_ids: list[int]) -> dict[str, Any]:
         "recommendations": data.get("recommendations") or [],
         "model": model_label,
     }
+
+
+async def generate_topic_briefing(
+    topic_slug: str | None = None,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Generate an editorial 'morning newspaper' briefing for a topic (or all topics)."""
+    cached = get_topic_briefing(topic_slug)
+    if cached and not force:
+        return cached
+
+    if not is_llm_configured():
+        raise RuntimeError("LLM не настроена. Выберите провайдера в Настройках.")
+
+    repos = list_repos(topic_slug=topic_slug or None, sort="momentum", limit=10)
+    if not repos:
+        raise ValueError("Нет проектов в этом разделе. Сначала запустите радар.")
+
+    topic_obj = get_topic(topic_slug) if topic_slug else None
+    section_title = topic_obj["name"] if topic_obj else "Все рубрики"
+
+    lines = []
+    for r in repos:
+        s = r.get("summary") or {}
+        desc = s.get("what_is_it") or r.get("description") or ""
+        lines.append(
+            f"- {r['full_name']} ({r['html_url']}) | ★ {r['stars']} (~{r['stars_per_day']}/д) | "
+            f"{r.get('language') or '—'}: {desc[:220]}"
+        )
+
+    prompt = (
+        f'Ты редактор технологического дайджеста Huginn. Составь короткую "утреннюю сводку" '
+        f'по разделу «{section_title}» на русском языке. Верни строго JSON:\n'
+        '- "overview": 3-4 предложения о главных трендах и заметных сдвигах среди этих проектов\n'
+        '- "picks": массив из 3 лучших проектов {"repo": "owner/name", "url": "https://...", "reason": "1-2 предложения почему стоит посмотреть"}\n'
+        '- "watch_out": 1 короткое предложение на что обратить внимание или чего остерегаться\n\n'
+        "Топ проектов раздела:\n" + "\n".join(lines)
+    )
+
+    provider = get_llm_provider()
+    if provider == "gemini":
+        raw_text, model_label = await _call_gemini(prompt)
+    elif provider == "ollama":
+        raw_text, model_label = await _call_ollama(prompt)
+    else:
+        raw_text, model_label = await _call_openai_compatible(prompt)
+
+    text = raw_text.strip()
+    fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, flags=re.DOTALL)
+    if fence:
+        text = fence.group(1)
+    else:
+        s_idx, e_idx = text.find("{"), text.rfind("}")
+        if s_idx != -1 and e_idx > s_idx:
+            text = text[s_idx : e_idx + 1]
+    data = json.loads(text)
+
+    return save_topic_briefing(
+        topic_slug or "__all__",
+        title=f"Сводка: {section_title}",
+        overview=str(data.get("overview") or "").strip(),
+        picks=data.get("picks") if isinstance(data.get("picks"), list) else [],
+        watch_out=str(data.get("watch_out") or "").strip(),
+        model_name=model_label,
+    )

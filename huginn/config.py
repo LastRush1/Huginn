@@ -121,3 +121,7 @@ def get_telegram_chat_id() -> str:
 
 def is_telegram_configured() -> bool:
     return bool(get_telegram_bot_token() and get_telegram_chat_id())
+
+
+def get_user_hardware() -> str:
+    return get_env("USER_HARDWARE")

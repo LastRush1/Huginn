@@ -99,3 +99,29 @@ def render_digest_markdown(
         lines.append("")
 
     return "\n".join(lines).strip() + "\n"
+
+
+def render_obsidian_markdown(
+    items: list[dict[str, Any]],
+    *,
+    title: str = "Huginn — Дайджест GitHub",
+    topic: str | None = None,
+) -> str:
+    """Render Markdown with YAML frontmatter ready to drop into an Obsidian vault."""
+    from datetime import datetime, timezone
+
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    tags = ["huginn", "github-digest"]
+    if topic:
+        tags.append(topic)
+    frontmatter = [
+        "---",
+        f'title: "{title}"',
+        f"date: {today}",
+        "source: Huginn",
+        f"tags: [{', '.join(tags)}]",
+        f"count: {len(items)}",
+        "---",
+        "",
+    ]
+    return "\n".join(frontmatter) + render_digest_markdown(items, title=title)

@@ -187,6 +187,9 @@ function updateNavSelection() {
     if (state.view === "bookmarked") {
       $("#view-title").textContent = "★ Избранное";
       $("#view-subtitle").textContent = "Сохранённые вами проекты";
+    } else if (state.view === "early") {
+      $("#view-title").textContent = "⚡ Ранние сигналы (Hugging Face + arXiv)";
+      $("#view-subtitle").textContent = "Новые статьи и трендовые модели до того, как они взорвутся на GitHub";
     } else if (state.view === "hidden") {
       $("#view-title").textContent = "⊘ Скрытые";
       $("#view-subtitle").textContent = "Проекты, убранные из основной ленты";
@@ -205,6 +208,13 @@ function updateRssLink() {
   const qs = params.toString();
   const link = $("#link-rss");
   if (link) link.href = qs ? `/rss.xml?${qs}` : "/rss.xml";
+
+  const exp = $("#link-export-md");
+  if (exp) {
+    const ep = new URLSearchParams(params);
+    if (state.view === "bookmarked") ep.set("bookmarked", "true");
+    exp.href = `/api/export/markdown?${ep.toString()}`;
+  }
 }
 
 function updateCompareBar() {
@@ -219,8 +229,196 @@ function updateCompareBar() {
   $("#btn-compare-open").disabled = count < 2;
 }
 
+async function loadBriefingCached() {
+  const box = $("#briefing-box");
+  if (state.view === "early" || state.view === "hidden" || state.view === "bookmarked") {
+    box.classList.add("hidden");
+    return;
+  }
+  const slug = state.view === "topic" ? state.topicSlug : "";
+  const res = await api(`/api/briefing${slug ? `?topic=${encodeURIComponent(slug)}` : ""}`);
+  if (res.briefing) {
+    renderBriefing(res.briefing);
+  } else {
+    box.classList.add("hidden");
+  }
+}
+
+function renderBriefing(b) {
+  const box = $("#briefing-box");
+  if (!b) {
+    box.classList.add("hidden");
+    return;
+  }
+  const picksHtml = (b.picks || [])
+    .map(
+      (p) => `<div class="briefing-pick">
+        <div><a href="${escapeHtml(p.url || `https://github.com/${p.repo}`)}" target="_blank" rel="noopener"><strong>${escapeHtml(p.repo)}</strong></a></div>
+        <div class="hint" style="margin-top:4px;color:var(--text-muted);">${escapeHtml(p.reason || "")}</div>
+      </div>`
+    )
+    .join("");
+
+  box.innerHTML = `
+    <div class="briefing-head">
+      <h3>📰 ${escapeHtml(b.title || "Сводка")}</h3>
+      <div class="card-actions">
+        <span class="model-stamp">${escapeHtml(b.model_name || "")}</span>
+        <button class="btn btn-ghost btn-sm" id="btn-briefing-refresh">⟳ Обновить</button>
+        <button class="icon-btn" id="btn-briefing-close">✕</button>
+      </div>
+    </div>
+    <p class="digest-text">${escapeHtml(b.overview || "")}</p>
+    ${picksHtml ? `<div class="briefing-picks">${picksHtml}</div>` : ""}
+    ${b.watch_out ? `<div class="hint">⚠ ${escapeHtml(b.watch_out)}</div>` : ""}
+  `;
+  box.classList.remove("hidden");
+  $("#btn-briefing-refresh")?.addEventListener("click", () => runBriefing(true));
+  $("#btn-briefing-close")?.addEventListener("click", () => box.classList.add("hidden"));
+}
+
+async function runBriefing(force = false) {
+  const btn = $("#btn-briefing");
+  const prev = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "Генерация сводки...";
+  try {
+    const res = await api("/api/briefing", {
+      method: "POST",
+      body: JSON.stringify({
+        topic_slug: state.view === "topic" ? state.topicSlug : null,
+        force,
+      }),
+    });
+    renderBriefing(res.briefing);
+    showToast("Редакционная сводка готова");
+  } catch (err) {
+    showBanner(err.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = prev;
+  }
+}
+
+async function loadEarlySignals(force = false) {
+  const feed = $("#feed");
+  $("#briefing-box").classList.add("hidden");
+  feed.innerHTML = `<div class="empty-state"><p>Загружаю свежие тренды с Hugging Face и arXiv...</p></div>`;
+  try {
+    const data = await api(`/api/early-signals?force=${force ? "true" : "false"}`);
+    const papers = data.papers || [];
+    const models = data.models || [];
+
+    const papersHtml = papers
+      .map(
+        (p) => `<article class="card">
+          <div class="card-header">
+            <div class="card-identity">
+              <div class="repo-link-row">
+                <a class="repo-name" href="${escapeHtml(p.url || p.arxiv_url)}" target="_blank" rel="noopener">${escapeHtml(p.title)}</a>
+                <span class="badge badge-rising">▲ ${p.upvotes}</span>
+              </div>
+            </div>
+          </div>
+          <p class="raw-desc">${escapeHtml(p.summary)}</p>
+          <div class="card-footer">
+            <div class="card-actions">
+              <a class="btn btn-secondary btn-sm" href="${escapeHtml(p.arxiv_url)}" target="_blank" rel="noopener">arXiv ↗</a>
+              <a class="btn btn-ghost btn-sm" href="${escapeHtml(p.url)}" target="_blank" rel="noopener">HF Paper ↗</a>
+              ${p.github_url ? `<a class="btn btn-primary btn-sm" href="${escapeHtml(p.github_url)}" target="_blank" rel="noopener">GitHub ★ ${p.github_stars || ""} ↗</a>` : ""}
+            </div>
+          </div>
+        </article>`
+      )
+      .join("");
+
+    const modelsHtml = models
+      .map(
+        (m) => `<article class="card">
+          <div class="card-header">
+            <div class="card-identity">
+              <div class="repo-link-row">
+                <a class="repo-name" href="${escapeHtml(m.url)}" target="_blank" rel="noopener">${escapeHtml(m.title)}</a>
+                ${m.pipeline_tag ? `<span class="badge badge-hot">${escapeHtml(m.pipeline_tag)}</span>` : ""}
+              </div>
+              <div class="meta-row">
+                <span>♥ ${formatNumber(m.likes)}</span>
+                <span>⬇ ${formatNumber(m.downloads)}</span>
+              </div>
+            </div>
+            <a class="btn btn-ghost btn-sm" href="${escapeHtml(m.url)}" target="_blank" rel="noopener">Hugging Face ↗</a>
+          </div>
+        </article>`
+      )
+      .join("");
+
+    feed.innerHTML = `
+      <div class="early-section-title">📄 Daily Papers (Hugging Face / arXiv)</div>
+      ${papersHtml || '<div class="hint">Нет данных</div>'}
+      <div class="early-section-title" style="margin-top:18px;">🤗 Hugging Face Trending Models</div>
+      ${modelsHtml || '<div class="hint">Нет данных</div>'}
+    `;
+  } catch (err) {
+    showBanner(err.message, true);
+  }
+}
+
+async function openSimilarModal(repoId, repoName) {
+  $("#similar-modal-title").textContent = `🔎 Похожие на ${repoName}`;
+  $("#similar-list").innerHTML = `<p class="hint">Ищу аналоги на GitHub...</p>`;
+  $("#modal-similar").classList.remove("hidden");
+  try {
+    const res = await api(`/api/repos/${repoId}/similar`);
+    const items = res.items || [];
+    if (!items.length) {
+      $("#similar-list").innerHTML = `<p class="hint">Аналоги не найдены.</p>`;
+      return;
+    }
+    $("#similar-list").innerHTML = `<div class="repo-table-wrap">
+      <table class="repo-table">
+        <thead><tr><th>Репозиторий</th><th>Язык</th><th>Звёзды</th><th>Действия</th></tr></thead>
+        <tbody>
+          ${items
+            .map(
+              (r) => `<tr>
+                <td>
+                  <a class="repo-name" href="${escapeHtml(r.html_url)}" target="_blank" rel="noopener">${escapeHtml(r.full_name)}</a>
+                  <div class="hint" style="margin-top:4px;">${escapeHtml((r.description || "").slice(0, 140))}</div>
+                </td>
+                <td>${escapeHtml(r.language || "—")}</td>
+                <td style="font-family:var(--font-mono);">★ ${formatNumber(r.stars)}</td>
+                <td>
+                  ${r.id ? `<button class="btn btn-secondary btn-sm" data-sim-compare="${r.id}">⚖ Сравнить</button>` : ""}
+                </td>
+              </tr>`
+            )
+            .join("")}
+        </tbody>
+      </table>
+    </div>`;
+
+    $("#similar-list").querySelectorAll("[data-sim-compare]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const sid = Number(btn.dataset.simCompare);
+        state.compareIds.add(repoId);
+        state.compareIds.add(sid);
+        updateCompareBar();
+        btn.textContent = "✓ Добавлен";
+        btn.disabled = true;
+      });
+    });
+  } catch (err) {
+    $("#similar-list").innerHTML = `<p style="color:var(--danger)">${escapeHtml(err.message)}</p>`;
+  }
+}
+
 async function loadRepos() {
   updateRssLink();
+  if (state.view === "early") {
+    await loadEarlySignals(false);
+    return;
+  }
+  loadBriefingCached().catch(() => {});
   const params = new URLSearchParams();
   if (state.view === "topic" && state.topicSlug) params.set("topic", state.topicSlug);
   if (state.view === "bookmarked") params.set("bookmarked", "true");
@@ -270,6 +468,14 @@ function renderRepoCard(repo) {
     const reqTag = s.requirements
       ? `<span class="tag tag-req">⚙ ${escapeHtml(s.requirements)}</span>`
       : "";
+    let hwTag = "";
+    if (s.hardware_fit === "fits") {
+      hwTag = `<span class="tag tag-hw-fits">✅ Пойдёт локально${s.hardware_note ? ": " + escapeHtml(s.hardware_note) : ""}</span>`;
+    } else if (s.hardware_fit === "tight") {
+      hwTag = `<span class="tag tag-hw-tight">⚠ Впритык${s.hardware_note ? ": " + escapeHtml(s.hardware_note) : ""}</span>`;
+    } else if (s.hardware_fit === "cloud_only") {
+      hwTag = `<span class="tag tag-hw-cloud">❌ Нужен GPU/API${s.hardware_note ? ": " + escapeHtml(s.hardware_note) : ""}</span>`;
+    }
     const tagsHtml = (s.tags || [])
       .map((tag) => `<span class="tag">#${escapeHtml(tag)}</span>`)
       .join("");
@@ -301,7 +507,7 @@ function renderRepoCard(repo) {
         </div>
       </div>
       ${installHtml}
-      <div class="tags-row">${reqTag}${tagsHtml}</div>
+      <div class="tags-row">${hwTag}${reqTag}${tagsHtml}</div>
     `;
   } else {
     const rawTags = (repo.topics || [])
@@ -390,6 +596,9 @@ function renderRepoCard(repo) {
         ${translateBtnHtml}
         <button class="btn btn-ghost btn-sm ${isComparing ? "btn-compare-active" : ""}" data-compare="${repo.id}">
           ${isComparing ? "⚖ В сравнении" : "⚖ Сравнить"}
+        </button>
+        <button class="btn btn-ghost btn-sm" data-similar="${repo.id}" data-name="${escapeHtml(repo.full_name)}">
+          🔎 Аналоги
         </button>
         <button class="btn btn-ghost btn-sm" data-bookmark="${repo.id}" data-val="${repo.is_bookmarked ? "0" : "1"}">
           ${repo.is_bookmarked ? "★ В избранном" : "☆ В избранное"}
@@ -491,6 +700,12 @@ function renderFeed() {
       }
       updateCompareBar();
       renderFeed();
+    });
+  });
+
+  feed.querySelectorAll("[data-similar]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      openSimilarModal(Number(btn.dataset.similar), btn.dataset.name);
     });
   });
 
@@ -832,6 +1047,7 @@ async function openSettingsModal() {
   $("#set-tg-token").placeholder = s.telegram_bot_token_set
     ? `Сохранён: ${s.telegram_bot_token_masked}`
     : "123456:ABC... (от @BotFather)";
+  $("#set-user-hardware").value = s.user_hardware || "";
 
   switchProviderTab(s.llm_provider || "gemini");
   $("#modal-settings").classList.remove("hidden");
@@ -848,6 +1064,7 @@ async function saveSettings(e) {
     ollama_model: $("#set-ollama-model").value.trim(),
     scan_interval_hours: Number($("#set-scan-interval").value || 0),
     telegram_chat_id: $("#set-tg-chat").value.trim(),
+    user_hardware: $("#set-user-hardware").value.trim(),
   };
   if ($("#set-tg-token").value.trim()) {
     payload.telegram_bot_token = $("#set-tg-token").value.trim();
@@ -958,6 +1175,7 @@ function bindEvents() {
   });
 
   $("#btn-translate-feed").addEventListener("click", runTranslateFeed);
+  $("#btn-briefing").addEventListener("click", () => runBriefing(false));
   $("#btn-enrich-feed").addEventListener("click", runEnrichFeed);
   $("#btn-send-tg").addEventListener("click", runSendTelegram);
   $("#btn-compare-open").addEventListener("click", () => openCompareModal(false));

@@ -297,6 +297,30 @@ def init_db() -> None:
             if col_name not in existing_cols:
                 conn.execute(f"ALTER TABLE repos ADD COLUMN {col_name} {col_def}")
 
+        summary_cols = {
+            row["name"] for row in conn.execute("PRAGMA table_info(summaries)").fetchall()
+        }
+        for col_name, col_def in [
+            ("hardware_fit", "TEXT NOT NULL DEFAULT ''"),
+            ("hardware_note", "TEXT NOT NULL DEFAULT ''"),
+        ]:
+            if col_name not in summary_cols:
+                conn.execute(f"ALTER TABLE summaries ADD COLUMN {col_name} {col_def}")
+
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS topic_briefings (
+                topic_slug TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                overview TEXT NOT NULL,
+                picks_json TEXT NOT NULL DEFAULT '[]',
+                watch_out TEXT NOT NULL DEFAULT '',
+                model_name TEXT NOT NULL DEFAULT '',
+                generated_at TEXT NOT NULL
+            )
+            """
+        )
+
         # Seed default topics only if table is empty
         count = conn.execute("SELECT COUNT(*) FROM topics").fetchone()[0]
         if count == 0:
@@ -475,8 +499,9 @@ def save_summary(repo_id: int, summary: dict[str, Any], model_name: str) -> None
             """
             INSERT INTO summaries (
                 repo_id, headline, what_is_it, where_useful, whats_interesting,
-                how_to_use, install_cmd, requirements, tags_json, model_name, generated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                how_to_use, install_cmd, requirements, tags_json,
+                hardware_fit, hardware_note, model_name, generated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(repo_id) DO UPDATE SET
                 headline = excluded.headline,
                 what_is_it = excluded.what_is_it,
@@ -486,6 +511,8 @@ def save_summary(repo_id: int, summary: dict[str, Any], model_name: str) -> None
                 install_cmd = excluded.install_cmd,
                 requirements = excluded.requirements,
                 tags_json = excluded.tags_json,
+                hardware_fit = excluded.hardware_fit,
+                hardware_note = excluded.hardware_note,
                 model_name = excluded.model_name,
                 generated_at = excluded.generated_at
             """,
@@ -499,10 +526,84 @@ def save_summary(repo_id: int, summary: dict[str, Any], model_name: str) -> None
                 summary.get("install_cmd", ""),
                 summary.get("requirements", ""),
                 json.dumps(summary.get("tags", []), ensure_ascii=False),
+                summary.get("hardware_fit", ""),
+                summary.get("hardware_note", ""),
                 model_name,
                 utcnow_iso(),
             ),
         )
+
+
+def save_topic_briefing(
+    topic_slug: str,
+    *,
+    title: str,
+    overview: str,
+    picks: list[dict[str, Any]],
+    watch_out: str,
+    model_name: str,
+) -> dict[str, Any]:
+    key = topic_slug or "__all__"
+    now = utcnow_iso()
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO topic_briefings (
+                topic_slug, title, overview, picks_json, watch_out, model_name, generated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(topic_slug) DO UPDATE SET
+                title = excluded.title,
+                overview = excluded.overview,
+                picks_json = excluded.picks_json,
+                watch_out = excluded.watch_out,
+                model_name = excluded.model_name,
+                generated_at = excluded.generated_at
+            """,
+            (
+                key,
+                title,
+                overview,
+                json.dumps(picks, ensure_ascii=False),
+                watch_out,
+                model_name,
+                now,
+            ),
+        )
+    res = get_topic_briefing(topic_slug)
+    assert res is not None
+    return res
+
+
+def get_topic_briefing(topic_slug: str | None) -> dict[str, Any] | None:
+    key = topic_slug or "__all__"
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM topic_briefings WHERE topic_slug = ?", (key,)
+        ).fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        d["picks"] = json.loads(d.pop("picks_json") or "[]")
+        return d
+
+
+def _get_preference_profile(conn: sqlite3.Connection) -> tuple[dict[str, float], dict[str, float]]:
+    """Learn positive/negative affinity weights from bookmarked (+) and hidden (-) repos."""
+    lang_weights: dict[str, float] = {}
+    tag_weights: dict[str, float] = {}
+    rows = conn.execute(
+        "SELECT language, topics_json, is_bookmarked, is_hidden FROM repos WHERE is_bookmarked = 1 OR is_hidden = 1"
+    ).fetchall()
+    for r in rows:
+        delta = 1.0 if r["is_bookmarked"] else -1.0
+        lang = (r["language"] or "").strip().lower()
+        if lang:
+            lang_weights[lang] = lang_weights.get(lang, 0.0) + delta * 12.0
+        for t in json.loads(r["topics_json"] or "[]"):
+            tk = str(t).strip().lower()
+            if tk:
+                tag_weights[tk] = tag_weights.get(tk, 0.0) + delta * 8.0
+    return lang_weights, tag_weights
 
 
 def get_repo_by_id(repo_id: int) -> dict[str, Any] | None:
@@ -630,7 +731,18 @@ def list_repos(
 
     with get_conn() as conn:
         rows = conn.execute(sql, params).fetchall()
-        return [_hydrate_repo(conn, dict(row)) for row in rows]
+        items = [_hydrate_repo(conn, dict(row)) for row in rows]
+        if sort == "personal":
+            lang_w, tag_w = _get_preference_profile(conn)
+            for it in items:
+                boost = lang_w.get((it.get("language") or "").lower(), 0.0)
+                for tk in it.get("topics") or []:
+                    boost += tag_w.get(str(tk).lower(), 0.0)
+                boost = max(-40.0, min(60.0, boost))
+                it["personal_boost"] = round(boost, 1)
+                it["personal_score"] = round(float(it.get("momentum_score") or 0.0) + boost, 2)
+            items.sort(key=lambda x: x.get("personal_score", 0.0), reverse=True)
+        return items
 
 
 def set_repo_flags(

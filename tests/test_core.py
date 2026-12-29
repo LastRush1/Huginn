@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from huginn.app import app
 from huginn.enrichment import extract_preview_image
 from huginn.github_radar import _compute_metrics, is_noise_repo
+from huginn.mcp_server import TOOLS as MCP_TOOLS
 from huginn.summarizer import _extract_json
 from huginn.translator import resolve_target_lang
 
@@ -54,6 +55,18 @@ class TestHuginnCore(unittest.TestCase):
 
             weekly = client.get("/api/repos?lens=weekly&limit=5")
             self.assertEqual(weekly.status_code, 200)
+
+            personal = client.get("/api/repos?sort=personal&limit=5")
+            self.assertEqual(personal.status_code, 200)
+
+            briefing = client.get("/api/briefing")
+            self.assertEqual(briefing.status_code, 200)
+
+            export_md = client.get("/api/export/markdown?limit=5")
+            self.assertEqual(export_md.status_code, 200)
+            self.assertIn("source: Huginn", export_md.text)
+
+            self.assertGreaterEqual(len(MCP_TOOLS), 5)
 
     def test_extract_preview_image_skips_badges(self) -> None:
         md = """

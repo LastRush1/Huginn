@@ -26,9 +26,9 @@ Standard GitHub Trending only filters by programming language and is often flood
   - **OpenAI-compatible APIs** (built-in presets for **LM Studio**, **OpenRouter `:free`**, **Groq**, plus DeepSeek / vLLM / OpenAI)
   - **Google Gemini API** (free tier)
 - **Universal Translation:** Translate foreign descriptions (English, Chinese, Japanese, mixed EN+ZH, Russian, etc.) into any target language with SQLite caching and zero LLM token cost.
-- **Rich Signals & Views:** README screenshot/GIF previews, latest GitHub Releases, **Hacker News** discussion badges, **Cards / Table** view toggle, and **side-by-side AI comparison** of 2–4 repos.
+- **Rich Signals & Views:** README screenshot/GIF previews, latest GitHub Releases, **Hacker News** discussion badges, **Hugging Face + arXiv** early signals, **Cards / Table** view toggle, **Find Similar** alternatives, **Hardware Compatibility** badges, **Editorial Morning Briefings**, **Personalized** ranking, **Obsidian Markdown export**, and **side-by-side AI comparison** of 2–4 repos.
 - **Background Scheduler, RSS & Telegram:** Built-in auto-scan scheduler, `/rss.xml` feed per topic, and Telegram digest delivery.
-- **AI-Agent Ready API & CLI:** Single-call `/api/v1/digest?format=markdown` (or `json`), `/llms.txt`, OpenAPI `/docs`, and `python -m huginn.cli`.
+- **Native MCP Server, AI-Agent API & CLI:** Built-in stdio **MCP server** (`python -m huginn.mcp_server`), single-call `/api/v1/digest?format=markdown` (or `json`), `/llms.txt`, OpenAPI `/docs`, and `python -m huginn.cli`.
 
 ---
 
@@ -70,9 +70,24 @@ Open **`http://127.0.0.1:8000`** → click **⚙ Settings** to optionally add a 
 
 ---
 
-## AI-Agent API, RSS & CLI
+## Native MCP Server, AI-Agent API, RSS & CLI
 
-Huginn is designed to be queried directly by AI agents, bots, and automation tools without opening the web UI:
+Huginn ships with a zero-dependency stdio **MCP server** for Claude Desktop, Cursor, Antigravity, and other MCP clients:
+
+```json
+{
+  "mcpServers": {
+    "huginn": {
+      "command": "python",
+      "args": ["-m", "huginn.mcp_server"]
+    }
+  }
+}
+```
+
+Tools exposed: `huginn_list_topics`, `huginn_get_digest`, `huginn_scan_topic`, `huginn_early_signals`, `huginn_compare_repos`.
+
+REST API, RSS & CLI:
 
 - **`GET /llms.txt`** — self-describing instructions & live topic slugs for LLM agents.
 - **`GET /api/v1/digest`** — structured JSON or ready-to-paste Markdown digest:

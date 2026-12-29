@@ -501,3 +501,64 @@ async def check_github_rate_limit() -> dict[str, Any]:
             "search_remaining": search.get("remaining"),
             "search_limit": search.get("limit"),
         }
+
+
+async def find_similar_repos(repo_id: int, limit: int = 8) -> list[dict[str, Any]]:
+    """Find direct GitHub alternatives to a given repo based on its topics/keywords."""
+    from .db import get_repo_by_id
+
+    repo = get_repo_by_id(repo_id)
+    if not repo:
+        raise ValueError(f"Репозиторий #{repo_id} не найден")
+
+    topics = [t for t in (repo.get("topics") or []) if len(str(t)) >= 3][:3]
+    if topics:
+        kw_expr = " ".join(topics[:2]) if len(topics) >= 2 else topics[0]
+    else:
+        words = [
+            w for w in re.findall(r"[a-zA-Z0-9-]{4,}", repo.get("description") or repo["name"])
+            if w.lower() not in ("with", "from", "that", "this", "your", "open", "source", "tool")
+        ][:3]
+        kw_expr = " ".join(words) or repo["name"]
+
+    query = f"{kw_expr} fork:false archived:false stars:>20"
+    results: list[dict[str, Any]] = []
+    target_gid = int(repo["github_id"])
+    target_cats = repo.get("categories") or []
+    attach_cat = target_cats[0] if target_cats else None
+
+    async with httpx.AsyncClient(timeout=15.0, headers=_github_headers()) as client:
+        resp = await client.get(
+            f"{GITHUB_API}/search/repositories",
+            params={"q": query, "sort": "stars", "order": "desc", "per_page": 18},
+        )
+        if resp.status_code != 200:
+            raise RuntimeError(f"GitHub Search HTTP {resp.status_code}")
+
+        for item in resp.json().get("items", []):
+            if int(item["id"]) == target_gid:
+                continue
+            if is_noise_repo(item):
+                continue
+
+            if attach_cat:
+                sim_id, _ = _upsert_repo_from_github(item, attach_cat)
+                hydrated = get_repo_by_id(sim_id)
+                if hydrated:
+                    results.append(hydrated)
+            else:
+                results.append(
+                    {
+                        "id": None,
+                        "full_name": item.get("full_name"),
+                        "html_url": item.get("html_url"),
+                        "description": item.get("description") or "",
+                        "language": item.get("language") or "",
+                        "stars": int(item.get("stargazers_count") or 0),
+                        "forks": int(item.get("forks_count") or 0),
+                    }
+                )
+            if len(results) >= limit:
+                break
+
+    return results

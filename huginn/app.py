@@ -24,6 +24,7 @@ from .config import (
     get_scan_interval_hours,
     get_telegram_bot_token,
     get_telegram_chat_id,
+    get_user_hardware,
     is_llm_configured,
     is_telegram_configured,
     update_env_values,
@@ -33,23 +34,35 @@ from .db import (
     get_repo_by_id,
     get_stats,
     get_topic,
+    get_topic_briefing,
     init_db,
     list_repos,
     list_topics,
     set_repo_flags,
     upsert_topic,
 )
-from .digest_api import render_digest_markdown, serialize_digest_item
+from .digest_api import (
+    render_digest_markdown,
+    render_obsidian_markdown,
+    serialize_digest_item,
+)
+from .early_signals import get_early_signals
 from .enrichment import enrich_repo, enrich_repos_batch
 from .feeds import build_rss_xml, send_telegram_digest
 from .github_radar import (
     check_github_rate_limit,
+    find_similar_repos,
     purge_noise_repos,
     scan_all_topics,
     scan_topic,
 )
 from .scheduler import get_scheduler_status, start_scheduler, stop_scheduler
-from .summarizer import compare_repos_with_ai, list_ollama_models, summarize_repo
+from .summarizer import (
+    compare_repos_with_ai,
+    generate_topic_briefing,
+    list_ollama_models,
+    summarize_repo,
+)
 from .translator import (
     SUPPORTED_LANGUAGES,
     translate_repo_description,
@@ -150,6 +163,12 @@ class SettingsPayload(BaseModel):
     scan_interval_hours: int | None = None
     telegram_bot_token: str | None = None
     telegram_chat_id: str | None = None
+    user_hardware: str | None = None
+
+
+class BriefingPayload(BaseModel):
+    topic_slug: str | None = None
+    force: bool = False
 
 
 class EnrichBatchPayload(BaseModel):
@@ -333,6 +352,7 @@ async def api_get_settings() -> dict[str, Any]:
         "telegram_bot_token_masked": _mask_secret(get_telegram_bot_token()),
         "telegram_chat_id": get_telegram_chat_id(),
         "telegram_configured": is_telegram_configured(),
+        "user_hardware": get_user_hardware(),
     }
 
 
@@ -363,6 +383,8 @@ async def api_save_settings(payload: SettingsPayload) -> dict[str, Any]:
         updates["TELEGRAM_BOT_TOKEN"] = payload.telegram_bot_token
     if payload.telegram_chat_id is not None:
         updates["TELEGRAM_CHAT_ID"] = payload.telegram_chat_id
+    if payload.user_hardware is not None:
+        updates["USER_HARDWARE"] = payload.user_hardware
 
     if updates:
         update_env_values(updates)
@@ -465,6 +487,69 @@ async def api_send_telegram(payload: TelegramSendPayload) -> dict[str, Any]:
         return await send_telegram_digest(repos, title=title, lang=payload.lang)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/briefing")
+async def api_get_briefing(topic: str | None = Query(default=None)) -> dict[str, Any]:
+    return {"briefing": get_topic_briefing(topic or None)}
+
+
+@app.post("/api/briefing")
+async def api_generate_briefing(payload: BriefingPayload) -> dict[str, Any]:
+    try:
+        briefing = await generate_topic_briefing(
+            payload.topic_slug or None, force=payload.force
+        )
+        return {"briefing": briefing}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/repos/{repo_id}/similar")
+async def api_similar_repos(repo_id: int, limit: int = Query(default=8, ge=1, le=15)) -> dict[str, Any]:
+    try:
+        items = await find_similar_repos(repo_id, limit=limit)
+        return {"repo_id": repo_id, "items": items}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/early-signals")
+async def api_early_signals(force: bool = Query(default=False)) -> dict[str, Any]:
+    return await get_early_signals(force=force)
+
+
+@app.get("/api/export/markdown")
+async def api_export_markdown(
+    topic: str | None = Query(default=None),
+    lens: str = Query(default="all"),
+    bookmarked: bool = Query(default=False),
+    lang: str = Query(default="ru"),
+    limit: int = Query(default=50, ge=1, le=200),
+) -> PlainTextResponse:
+    repos = list_repos(
+        topic_slug=topic or None,
+        lens=lens,
+        bookmarked_only=bookmarked,
+        sort="momentum",
+        limit=limit,
+    )
+    items = [serialize_digest_item(r, lang=lang) for r in repos]
+    topic_obj = get_topic(topic) if topic else None
+    title = (
+        "Huginn — Избранное"
+        if bookmarked
+        else (f"Huginn — {topic_obj['name']}" if topic_obj else "Huginn — Дайджест GitHub")
+    )
+    md = render_obsidian_markdown(items, title=title, topic=topic)
+    filename = f"huginn-{topic or ('bookmarks' if bookmarked else 'digest')}.md"
+    return PlainTextResponse(
+        md,
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @app.get(
