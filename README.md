@@ -1,144 +1,111 @@
-# Huginn — GitHub Trend Radar & AI Repo Digest
+# Huginn — Self-Hosted GitHub Trend Radar & AI Repo Digest
 
-> **Self-hosted GitHub Trending alternative** (inspired by Trendshift, OSS Insight, DataAIHub, and HelloGitHub) that tracks **fast-rising open-source repositories by custom topics**, measures **star velocity**, filters out awesome-list/SEO spam, and generates **structured AI digests** using **local LLMs (Ollama, LM Studio)** or free cloud APIs (**Gemini, OpenRouter, Groq**). Includes **README previews, Hacker News signals, side-by-side AI comparison, RSS feed, Telegram digest, Docker**, and an **AI-agent API (`/api/v1/digest`, `/llms.txt`)**.
+[![License: MIT](https://img.shields.io/badge/License-MIT-amber.svg)](LICENSE)
+[![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
+[![Docker](https://img.shields.io/badge/Docker-GHCR-2496ED?logo=docker&logoColor=white)](https://github.com/LastRush1/Huginn/pkgs/container/huginn)
 
-**Huginn** — локальный веб-радар трендов GitHub с отслеживанием скорости роста звёзд и ИИ-дайджестами на русском языке.
+**English** | [Русский](README.ru.md)
 
-Назван в честь ворона Одина из скандинавской мифологии, который каждый день облетает миры и приносит свежую сводку новостей.
+**Huginn** is a self-hosted **GitHub Trending alternative** (inspired by Trendshift, OSS Insight, DataAIHub, and HelloGitHub). Named after Odin's raven from Norse mythology, it scouts GitHub for **fast-rising open-source repositories by your own custom topics**, filters out awesome-list and SEO star-farm spam, and turns READMEs into structured **AI news digests** using **local LLMs (Ollama, LM Studio)** or free cloud APIs (**Gemini, OpenRouter, Groq**).
 
----
-
-## Зачем нужен Huginn
-
-Стандартный GitHub Trending показывает общий срез без разбивки по вашим интересам и часто засорён `awesome`-списками, форками и старыми гигантами с десятками тысяч звёзд.
-
-**Huginn** решает другую задачу:
-- ищет **новые и резко набирающие популярность** репозитории строго по вашим тематикам (например: генерация голоса/TTS, видео ИИ, gamedev, ИИ-агенты, CLI-утилиты и любые свои разделы);
-- отслеживает динамику звёзд во времени (*«было мало → резко пошло вверх»*);
-- превращает сухой `README.md` каждого проекта в структурированную новостную карточку на русском: **что это**, **где полезно**, **что интересного** и **как использовать**.
+![Huginn UI Preview](docs/preview.jpg)
 
 ---
 
-## Возможности
+## Why Huginn?
 
-- **Настраиваемые рубрики:** 5 готовых тематик из коробки (*Голос и аудио ИИ*, *Видео и анимация ИИ*, *Игры и Gamedev*, *ИИ-агенты и MCP*, *Инструменты разработчика*) + создание, редактирование и удаление своих рубрик прямо в интерфейсе.
-- **Анти-шум фильтр:** автоматически отсекает `awesome-*` списки, шпаргалки, форки, архивные и заброшенные репозитории без свежих коммитов.
-- **Star Velocity и история роста:** при каждом сканировании сохраняет снимки звёзд в локальную SQLite (`data/huginn.db`), считает скорость роста (`★/день`), прирост за 7 дней, итоговый `momentum_score` и рисует мини-график (sparkline) на карточке.
-- **Две линзы ленты:**
-  - **🔥 Взлетающие (`Rising`)** — молодые и недавно замеченные проекты с быстрым стартом;
-  - **⚡ Горячие (`Hot`)** — более крупные проекты с сильным текущим импульсом.
-- **ИИ-выжимка с кэшированием:** разбор каждого проекта сохраняется в БД, чтобы не тратить повторные запросы к модели. В карточку выносится готовая команда установки с кнопкой копирования и требования к железу/окружению.
-- **Поддержка бесплатных облачных и локальных LLM:**
-  - **Google Gemini API** (бесплатный тир в Google AI Studio);
-  - **OpenAI-совместимые API** — встроенные пресеты для **OpenRouter (`:free`)**, **Groq** и локального **LM Studio** (также работают DeepSeek, OpenAI, vLLM, llama.cpp);
-  - **Локальная Ollama** — с автопоиском установленных моделей.
-- **Избранное и скрытие:** сохраняйте интересные проекты и убирайте лишние из ленты.
+Standard GitHub Trending only filters by programming language and is often flooded with `awesome-*` lists, forks, and legacy 50k-star giants. Huginn focuses on **early breakout discovery**:
+
+- **Custom Topic Collections:** 14 built-in topics (*Voice AI / TTS*, *Video AI*, *Gamedev*, *AI Agents & MCP*, *Web & UI*, *Scientific Research*, *Image & 3D*, *Music & Audio*, *Local LLMs*, *Security & OSINT*, *Robotics & Embedded*, *Data & Automation*, *Desktop & Mobile*, *DevTools*) — plus full CRUD to add your own topics in the UI.
+- **Anti-Noise & Anti-Spam Filter:** Automatically drops `awesome-*` lists, cheatsheets, forks, archived/dead repos, NSFW/SEO directories, and bot-farmed star spikes (`>= 500 ★` with `< 0.8%` fork ratio).
+- **Star Velocity & Sparklines:** Stores historical star snapshots in local SQLite (`data/huginn.db`), computes daily velocity (`★/day`), 7-day growth delta, `momentum_score`, and separates feeds into **Rising**, **Hot**, and **Weekly (7d)**.
+- **4-Block AI Digests (Cached):** Reads `README.md` and generates a clean card with *What it is*, *Where it's useful*, *What's interesting*, *How to use*, a one-click copy install command, and hardware/runtime requirements.
+- **Any LLM — Local or Free Cloud:**
+  - **Local Ollama** (with one-click installed model discovery)
+  - **OpenAI-compatible APIs** (built-in presets for **LM Studio**, **OpenRouter `:free`**, **Groq**, plus DeepSeek / vLLM / OpenAI)
+  - **Google Gemini API** (free tier)
+- **Universal Translation:** Translate foreign descriptions (English, Chinese, Japanese, mixed EN+ZH, Russian, etc.) into any target language with SQLite caching and zero LLM token cost.
+- **Rich Signals & Views:** README screenshot/GIF previews, latest GitHub Releases, **Hacker News** discussion badges, **Cards / Table** view toggle, and **side-by-side AI comparison** of 2–4 repos.
+- **Background Scheduler, RSS & Telegram:** Built-in auto-scan scheduler, `/rss.xml` feed per topic, and Telegram digest delivery.
+- **AI-Agent Ready API & CLI:** Single-call `/api/v1/digest?format=markdown` (or `json`), `/llms.txt`, OpenAPI `/docs`, and `python -m huginn.cli`.
 
 ---
 
-## Стек и структура проекта
+## Quick Start
 
-- **Backend:** Python 3.12, FastAPI, Uvicorn, HTTPX, SQLite
-- **Frontend:** Vanilla HTML/CSS/JS (без сборки Node/npm, отдаётся напрямую FastAPI)
+### Option 1: Docker (One Command)
+```bash
+docker run -d --name huginn \
+  -p 8000:8000 \
+  -v huginn_data:/app/data \
+  --add-host=host.docker.internal:host-gateway \
+  ghcr.io/lastrush1/huginn:latest
+```
+Open **`http://127.0.0.1:8000`**.  
+*(To connect to Ollama running on your host machine from Docker, use `http://host.docker.internal:11434` in Settings.)*
 
-```text
-Huginn/
-├── run.py                          # Точка входа (поддерживает тихий запуск через pythonw.exe)
-├── huginn/
-│   ├── app.py                      # FastAPI маршруты и REST API
-│   ├── config.py                   # Конфигурация и работа с .env
-│   ├── db.py                       # Схема SQLite, снимки звёзд, рубрики, кэш выжимок
-│   ├── github_radar.py             # Поиск GitHub API, анти-шум фильтр, расчёт Star Velocity
-│   └── summarizer.py               # Загрузка README и мультипровайдерный ИИ-разбор
-├── static/                         # Веб-интерфейс (index.html, styles.css, app.js)
-├── scripts/
-│   ├── install_autostart.ps1       # Установка автозапуска при входе в Windows
-│   └── uninstall_autostart.ps1     # Удаление автозапуска
-└── tests/
-    └── test_core.py                # Базовые тесты API, фильтра и расчёта метрик
+### Option 2: Docker Compose
+```bash
+git clone https://github.com/LastRush1/Huginn.git
+cd Huginn
+cp .env.example .env
+docker compose up -d --build
 ```
 
----
-
-## Установка и запуск
-
-```powershell
+### Option 3: Local Python (3.12+)
+```bash
+git clone https://github.com/LastRush1/Huginn.git
+cd Huginn
 python -m venv .venv
-.venv\Scripts\pip.exe install -r requirements.txt
-.venv\Scripts\python.exe run.py
+# Windows:
+.venv\Scripts\pip install -r requirements.txt
+.venv\Scripts\python run.py
+# Linux / macOS:
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python run.py
 ```
 
-После запуска откройте в браузере: **`http://127.0.0.1:8000`**
-
-### Первичная настройка в интерфейсе
-
-Нажмите **«⚙ Настройки и ключи»** в левой панели:
-1. **GitHub Token (опционально, но рекомендуется):** без токена GitHub API даёт 60 запросов/час, с бесплатным Personal Access Token (без дополнительных прав для публичных репозиториев) — **5 000 запросов/час**.
-2. **Провайдер ИИ:** выберите **Gemini**, **OpenRouter / Groq / LM Studio** или **Ollama (локально)**.
-
-Все ключи сохраняются локально в файл `.env` (добавлен в `.gitignore` и не попадает в Git).
+Open **`http://127.0.0.1:8000`** → click **⚙ Settings** to optionally add a free `GITHUB_TOKEN` (5,000 req/hr instead of 60 req/hr) and select your local **Ollama / LM Studio** or cloud LLM.
 
 ---
 
-## Автозапуск при включении ПК (Windows)
+## AI-Agent API, RSS & CLI
 
-Установить тихий фоновый автозапуск (через `pythonw.exe`, без окна консоли; логи пишутся в `data/huginn.log`):
+Huginn is designed to be queried directly by AI agents, bots, and automation tools without opening the web UI:
+
+- **`GET /llms.txt`** — self-describing instructions & live topic slugs for LLM agents.
+- **`GET /api/v1/digest`** — structured JSON or ready-to-paste Markdown digest:
+  ```bash
+  curl "http://127.0.0.1:8000/api/v1/digest?topic=voice-ai&lens=rising&limit=5&format=markdown"
+  curl "http://127.0.0.1:8000/api/v1/digest?topic=science&scan=true&translate=true&format=json"
+  ```
+- **`GET /rss.xml`** — RSS 2.0 feed (supports `?topic=...&lens=...`).
+- **`GET /docs`** — interactive OpenAPI 3.1 Swagger UI.
+- **CLI (works even without the server running):**
+  ```bash
+  python -m huginn.cli topics
+  python -m huginn.cli digest --topic local-llm --limit 5 --format markdown
+  ```
+
+---
+
+## Windows Silent Autostart
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\install_autostart.ps1
-```
-
-Удалить из автозагрузки:
-
-```powershell
+# Remove from startup:
 powershell -ExecutionPolicy Bypass -File scripts\uninstall_autostart.ps1
 ```
 
 ---
 
-## Запуск в Docker и деплой
+## Tests
 
-### Локально через Docker Compose
-```powershell
-# Создайте пустой .env (если ещё нет)
-if (-not (Test-Path .env)) { Copy-Item .env.example .env }
-
-docker compose up -d --build
+```bash
+python -m unittest discover -s tests -v
 ```
-Приложение откроется на `http://127.0.0.1:8000`, база данных (`data/huginn.db`) и `.env` сохраняются на хосте.  
-Для подключения к локальной Ollama на хост-машине укажите в Настройках URL `http://host.docker.internal:11434`.
 
-### Деплой для всех (Render / Railway / Hugging Face Spaces / VPS)
-Репозиторий готов к деплою по `Dockerfile`:
-- **Render / Railway / VPS:** подключите репозиторий GitHub, выберите тип деплоя **Docker** и при желании задайте переменные окружения (`GITHUB_TOKEN`, `LLM_PROVIDER`, `LLM_API_KEY` / `GEMINI_API_KEY`). Порт подхватывается автоматически из `PORT` или `HUGINN_PORT`.
-- **Hugging Face Spaces (бесплатно):** создайте Space с SDK **Docker**, загрузите репозиторий и задайте `HUGINN_PORT=7860` в настройках Space (или `app_port: 8000` в `README.md` Space).
+## License
 
----
-
-## API и CLI для ИИ-агентов и ботов
-
-Huginn можно опрашивать напрямую без открытия сайта — из ИИ-агентов, Telegram-ботов, n8n или скриптов:
-
-- **`GET /llms.txt`** — готовая инструкция для ИИ-агента со списком актуальных рубрик и параметрами.
-- **`GET /api/v1/digest`** — единый эндпоинт дайджеста (`format=json` или готовый `format=markdown`):
-  ```bash
-  # Готовый Markdown-дайджест топ-5 взлетающих проектов по голосу
-  curl "http://127.0.0.1:8000/api/v1/digest?topic=voice-ai&lens=rising&limit=5&format=markdown"
-
-  # Свежий скан + перевод + JSON
-  curl "http://127.0.0.1:8000/api/v1/digest?topic=science&scan=true&translate=true&limit=10&format=json"
-  ```
-- **`GET /docs` и `GET /openapi.json`** — интерактивная OpenAPI-документация.
-- **Локальный CLI (работает даже без запущенного сервера):**
-  ```powershell
-  .venv\Scripts\python.exe -m huginn.cli topics
-  .venv\Scripts\python.exe -m huginn.cli digest --topic voice-ai --limit 5 --format markdown
-  ```
-
----
-
-## Тесты
-
-```powershell
-.venv\Scripts\python.exe -m unittest discover -s tests -v
-```
+[MIT](LICENSE)
